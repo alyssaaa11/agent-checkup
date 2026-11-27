@@ -84,6 +84,10 @@ class PatternTests(unittest.TestCase):
         self.assertEqual(core.find_patterns([self.f(None)] * 3 + [self.f("s1")]), [])   # no session id: not a session
         self.assertEqual(len(core.find_patterns([self.f("s1"), self.f("s2")], min_sessions=2)), 1)
 
+    def test_use_key_is_short_and_redacted(self):
+        self.assertEqual(core.use_key("Bash", "cd /x && npm test -- --watch"), "Bash|npm test")
+        self.assertNotIn(FAKE_SK, core.use_key("Bash", FAKE_SK + " run"))
+
     def test_fisher_lower(self):
         self.assertAlmostEqual(core.fisher_lower(2, 2, 0, 3), 0.1)
         self.assertAlmostEqual(core.fisher_lower(3, 3, 0, 3), 0.05)

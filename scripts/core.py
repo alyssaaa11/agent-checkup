@@ -302,7 +302,7 @@ def input_command(tool_input: dict) -> str:
 
 def use_key(tool: str, command: str) -> str:
     """tool|command head: what the agent was doing. A session that did this had a chance to make the mistake."""
-    return f"{tool or '?'}|{command_head(command or '')}"
+    return redact(f"{tool or '?'}|{command_head(command or '')}")   # stored in history.json, so redacted too
 
 
 def sig_use_key(sig: str) -> str:
