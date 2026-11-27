@@ -113,5 +113,35 @@ class CaptureTests(Base):
         self.assertNotIn("summary", facts[0])
 
 
+class DataArgTests(unittest.TestCase):
+    def test_data_arg_taken_out_and_used(self):
+        old = {k: os.environ.pop(k, None) for k in ("AGENT_CHECKUP_DATA", "CLAUDE_PLUGIN_DATA")}
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                self.assertEqual(core.take_data_arg(["--json", "--data", d, "--history"]), ["--json", "--history"])
+                self.assertEqual(core.data_dir(), Path(d))
+                os.environ.pop("CLAUDE_PLUGIN_DATA")
+                self.assertEqual(core.take_data_arg(["--data=" + d]), [])
+                self.assertEqual(core.data_dir(), Path(d))
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
+
+    def test_cli_reads_the_folder_given_by_data(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = {k: v for k, v in os.environ.items() if k not in ("AGENT_CHECKUP_DATA", "CLAUDE_PLUGIN_DATA")}
+            env["HOME"] = d
+            subprocess.run([sys.executable, str(ROOT / "scripts" / "capture.py")], env={**env, "CLAUDE_PLUGIN_DATA": d + "/data"},
+                           input=json.dumps({"hook_event_name": "PostToolUseFailure", "session_id": "s1", "cwd": d,
+                                             "tool_name": "Bash", "tool_input": {"command": "make"}, "error": "Exit code 2\nmake: fail"}),
+                           text=True, check=True)
+            r = subprocess.run([sys.executable, str(ROOT / "scripts" / "checkup.py"), "--data", d + "/data", "--json",
+                                "--project", d], env=env, capture_output=True, text=True, cwd=d)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("make", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

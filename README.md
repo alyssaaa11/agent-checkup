@@ -1,0 +1,73 @@
+# Agent Checkup
+
+**AI agent monitoring that fixes what it finds.**
+
+A Claude Code plugin. It notices the mistakes your agent keeps repeating, writes a rule for each one into your
+`AGENTS.md` (only when you say yes), and then checks whether the rule really helped.
+
+> GIF goes here (placeholder: 30-second demo of checkup, fix, and a "hit" result).
+
+## What it does
+
+1. **Watch.** Small hooks save each failed tool call, compaction and session end on your machine. Secrets are
+   redacted before anything is written.
+2. **`/agent-checkup:checkup`** shows the last 7 days: how many failures, the top 3 causes, and the mistakes your
+   agents repeat. Add `--history` to scan your past Claude Code sessions, so the first report is useful on day 1.
+3. **`/agent-checkup:fix`** proposes one rule per repeated mistake. If you say yes, it writes the rule into the
+   project's `AGENTS.md` and saves a prediction, for example "this error: 17 per 100 sessions down to 3 in 7 days".
+4. **Prediction check.** The next `/agent-checkup:checkup` says **hit**, **missed** or **pending** for each
+   prediction, with the numbers. For a fix that missed, it shows the one line that removes it.
+
+The plugin calls no model. Pattern finding is plain scripts.
+
+## Install
+
+Try it locally:
+
+```
+claude --plugin-dir ./agent-checkup
+```
+
+From a marketplace (owner not decided yet, so `<owner>` is a placeholder):
+
+```
+/plugin marketplace add <owner>/agent-checkup
+/plugin install agent-checkup@agent-checkup
+```
+
+Needs `python3` (the macOS one is fine). Standard library only, nothing to install.
+
+## What it stores and where
+
+- Facts: `~/.claude/plugins/data/agent-checkup*/facts/YYYY-MM-DD.jsonl`, one line per event.
+- `history.json` (the cache of your past transcripts) and `predictions.json`, in the same data folder.
+- In your project, only when you say yes to a fix: a marked block in `AGENTS.md`, and one `@AGENTS.md` line in
+  `CLAUDE.md` if it was missing. Your own lines are never changed.
+- Secrets (keys, tokens, passwords) are redacted before saving.
+- Compaction summaries are not stored, because they can hold private work. Only the fact that a compaction happened.
+
+## No network
+
+Version 0.1 makes no network calls. It reads your transcripts locally and nothing leaves your machine. The test
+suite checks this: no networking imports, and every script is run with sockets blocked.
+
+## Uninstall
+
+1. Run `/agent-checkup:fix undo-all` to take the rules out of `AGENTS.md` (and the `@AGENTS.md` line, if the plugin added it).
+2. Remove the plugin.
+3. Delete the data folder, `~/.claude/plugins/data/agent-checkup*`.
+
+## Tests
+
+```
+/usr/bin/python3 -m unittest discover -s tests
+```
+
+## Coming later
+
+- **Team plan:** price not set yet (placeholder).
+- **Sign up for updates:** form coming (placeholder).
+
+## License
+
+MIT. See `LICENSE`.

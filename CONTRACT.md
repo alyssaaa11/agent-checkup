@@ -1,0 +1,89 @@
+# Agent Checkup v0.1: how the pieces fit (builders read this first)
+
+Plan: ~/agents/ceo/reports/2026-11-26-plugin-build-plan.md (§2, §4–§7). Product line: "AI agent monitoring that fixes what it finds".
+
+## Hard rules
+- **No network.** Never import socket, urllib, http, requests or ssl, and never run a subprocess that reaches the network.
+  Transcripts are private. A test enforces this.
+- **Standard library only, Python 3.9+.** macOS ships 3.9 as /usr/bin/python3, so use `from __future__ import annotations`
+  and no `match`. Run tests with `/usr/bin/python3 -m unittest discover -s tests`.
+- **Data goes only in `core.data_dir()`**, plus the project's own AGENTS.md and CLAUDE.md (written by `/fix`, with the user's yes).
+  Tests set `AGENT_CHECKUP_DATA` to a temp dir and never touch real `~/.claude`.
+- **Everything stored is redacted** with `core.redact()`. Fake secrets in tests are built from pieces
+  (`"sk" + "-" + "abc…"`), so no secret-shaped literal appears in a file.
+- Each script runs from anywhere: `sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))`, then `import core`.
+- Plain words in everything the user sees: short sentences, real counts, no jargon.
+
+## Files and owners
+| File | Owner | What |
+|---|---|---|
+| scripts/core.py, scripts/capture.py, hooks/hooks.json | done (step 1) | data dir, redact, facts, labels (`signature`), `find_patterns`, `per100`, `sessions_in`, `real_failures` |
+| scripts/history.py | checkup builder | reads past Claude Code transcripts into failure facts |
+| scripts/checkup.py, skills/checkup/SKILL.md | checkup builder | the report |
+| scripts/agents_md.py, scripts/fix.py, skills/fix/SKILL.md | fix builder | AGENTS.md writer, propose/apply/remove fixes |
+| scripts/predict.py | prediction builder | save and check predictions |
+| README.md, LICENSE, tests/test_cycle.py, tests/test_no_network.py | tests/README builder | full cycle, no network, docs |
+
+## Facts (core.py)
+One JSON object per line in `data_dir()/facts/YYYY-MM-DD.jsonl`, written by the hook. A failure fact comes from `core.failure_fact(...)`:
+`{ts, event:"PostToolUseFailure", source:"hook"|"history", session, cwd, project, tool, tool_use_id, command, error, exit_code, interrupt}`.
+Other events are `PostCompact` and `SessionEnd`: `{ts, event, session, cwd, project, …}`.
+`project` = `core.project_of(cwd)`, the nearest folder above cwd that holds `.git`.
+
+## history.py
+- `scan(projects_root: Path = ~/.claude/projects, since: datetime | None = None) -> tuple[list[dict], set[str]]`
+  - Reads every `*.jsonl` transcript.
+  - A failed tool call is a `user` line whose `message.content` list holds `{"type":"tool_result","is_error":true,"tool_use_id","content"}`.
+    `content` is either a string or a list of `{"type":"text","text"}`.
+  - Finds the matching `tool_use` (by id, in an earlier `assistant` line) for `name` and `input`.
+  - Each line has `cwd`, `sessionId` and `timestamp`.
+  - Builds each fact with `core.failure_fact(..., source="history", tool_use_id=id)`.
+  - Returns `(facts, session_ids)`, so a project's session count includes sessions with no failures.
+  - Skips unreadable lines. Skips "user rejected" results: Claude Code writes those as tool_result errors too, and
+    `core.noise_reason` already filters them.
+- `load(project: str | None = None, since: datetime | None = None) -> tuple[list[dict], int]`
+  - Returns cached history facts plus the session count for that project.
+  - The cache is `data_dir()/history.json`: `{scanned_at, facts, sessions: {project: [ids]}}`, rebuilt by `scan`.
+
+## predict.py
+- Storage: `data_dir()/predictions.json`, holding `{"predictions": [ … ]}`.
+- Each record: `{id, project, fix_id, title, signatures: [..], rule, created, deadline, before_rate, before_count,
+  before_sessions, expected_rate, status: "pending"|"hit"|"missed"|"removed", checked, after_rate, after_count, after_sessions}`.
+- Rates are failures carrying any of `signatures` per 100 sessions (`core.per100`).
+- `save(project, fix_id, title, signatures, rule, before_count, before_sessions, expected_rate, days=7) -> dict`
+- `check(project: str | None = None, now: datetime | None = None, min_sessions: int = 3) -> list[dict]`
+  - Measures with live hook facts only (`core.load_facts(since=created, project=…)`); sessions = `core.sessions_in` of those facts.
+  - `hit`: deadline passed or at least min_sessions sessions, and after_rate <= expected_rate.
+  - `missed`: deadline passed and after_rate > expected_rate.
+  - Otherwise `pending`, with the numbers so far.
+  - Writes the updated statuses back and returns every record for the project, newest first.
+- `mark_removed(fix_id) -> dict | None`.
+
+## agents_md.py / fix.py
+- Each fix is one block in the project's AGENTS.md, between markers:
+  `<!-- agent-checkup:fix <fix_id> -->` … `<!-- /agent-checkup:fix <fix_id> -->`.
+  Inside the markers: a short rule, plus a comment line with the signature and the promised number.
+  - The user's own lines are never changed or deleted. Remove takes out only the marked block.
+- CLAUDE.md gets one line, `@AGENTS.md`, added once and only if it is missing.
+  - Creates CLAUDE.md if absent. Records whether it added the line, so a full undo can take out only that line.
+- `fix.py propose [--project P] [--history] --json`
+  - Lists the project's patterns (`core.find_patterns`) that have no active fix.
+  - Fields: id, signature, count, sessions, examples, and `before_count` / `before_sessions` / `before_rate`.
+  - Includes a suggested `expected_rate` (default: 20% of before_rate, rounded to 2 decimals).
+- `fix.py apply --project P --signature S --rule "TEXT" [--expected R] [--days 7] [--title T]`
+  - Writes the block, then calls `predict.save`, then prints JSON with the fix_id, the AGENTS.md path and the prediction.
+  - The rule text comes from the user's Claude session (the skill drafts it, the user approves it). The plugin calls no model.
+- `fix.py remove FIX_ID [--project P]` takes out the block and marks the prediction removed.
+- `fix.py undo-all [--project P]` removes every agent-checkup block, plus the `@AGENTS.md` line if the plugin added it.
+- fix_id = `fx-` + the first 8 hex characters of sha256(project + signature).
+
+## checkup.py
+`checkup.py [--history] [--all] [--json] [--project P]`. The default project is `core.project_of(os.getcwd())`.
+The report has these parts:
+1. "In the last 7 days: N failures in M sessions (X per 100 sessions)".
+2. Top 3 causes: label, count, sessions, one example.
+3. "Mistakes your agents repeat": the patterns.
+4. Predictions: hit, missed or pending, with the numbers. For a missed one, the line to remove it: `/agent-checkup:fix remove <id>`.
+5. Fix receipt: for each hit, a short text card, e.g. "fix X: predicted −80%, measured −85%", plus an install line placeholder.
+
+`--history` adds past transcripts (history.py) so it works on day 1.

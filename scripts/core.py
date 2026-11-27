@@ -26,6 +26,30 @@ def data_dir() -> Path:
     return Path(d).expanduser() if d else Path.home() / ".claude" / "plugins" / "data" / "agent-checkup"
 
 
+def take_data_arg(argv: list) -> list:
+    """Takes `--data DIR` (or `--data=DIR`) out of argv and makes it the data dir for this run.
+
+    Skills pass `--data "${CLAUDE_PLUGIN_DATA}"` as an argument rather than an env prefix, so the command still
+    matches the skill's allowed-tools pattern (`Bash(python3 ... *)`) and the report reads the folder the hooks write to."""
+    out, i = [], 0
+    argv = list(argv)
+    while i < len(argv):
+        a = argv[i]
+        if a == "--data" and i + 1 < len(argv):
+            if argv[i + 1].strip():
+                os.environ["CLAUDE_PLUGIN_DATA"] = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith("--data="):
+            if a[7:].strip():
+                os.environ["CLAUDE_PLUGIN_DATA"] = a[7:]
+            i += 1
+            continue
+        out.append(a)
+        i += 1
+    return out
+
+
 def facts_dir() -> Path:
     return data_dir() / "facts"
 
