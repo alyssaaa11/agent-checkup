@@ -9,6 +9,8 @@ import tempfile
 import types
 import unittest
 tempfile.tempdir = os.path.realpath(tempfile.gettempdir())   # macOS /var -> /private/var: projects are real paths
+os.environ.setdefault("AGENT_CHECKUP_PROJECTS", tempfile.mkdtemp(prefix="no-transcripts-"))   # never read real ~/.claude
+os.environ["AGENT_CHECKUP_NO_CACHE"] = "1"
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +48,7 @@ class Base(unittest.TestCase):
     def seed(self):
         self.add_failure("s1", n=2)
         self.add_failure("s2", n=2)
+        self.add_failure("s0")                       # a pattern needs 3 sessions
         self.add_failure("s3", cmd="ls nope", err="Exit code 2\nls: cannot access 'nope'")   # one-off, not a pattern
         core.append_fact({"ts": core.iso(), "event": "SessionEnd", "session": "s4", "cwd": self.p, "project": self.p})
 
@@ -80,7 +83,7 @@ class ProposeTests(Base):
         self.assertEqual(out["history"], "not requested")
         self.assertEqual(len(out["proposals"]), 1)
         pr = out["proposals"][0]
-        self.assertEqual((pr["count"], pr["sessions"], pr["before_sessions"]), (4, 2, 4))
+        self.assertEqual((pr["count"], pr["sessions"], pr["before_count"], pr["before_sessions"]), (5, 3, 3, 3))
         self.assertEqual(pr["before_rate"], 100.0)
         self.assertEqual(pr["expected_rate"], 20.0)
         self.assertEqual(pr["fix_id"], fix.fix_id_for(self.p, pr["signature"]))
@@ -123,7 +126,7 @@ class ProposeTests(Base):
         out = fix.propose(self.p, use_history=True)
         self.assertEqual(out["history"], "included")
         self.assertEqual(out["sessions"], 10)
-        self.assertEqual(out["proposals"][0]["count"], 4 + 4)    # 4 live + 4 history (no tool_use_id on the live ones)
+        self.assertEqual(out["proposals"][0]["count"], 5 + 4)    # 5 live + 4 history (no tool_use_id on the live ones)
 
 
 class ApplyRemoveTests(Base):
@@ -142,7 +145,7 @@ class ApplyRemoveTests(Base):
         self.assertEqual(args[0], self.p)
         self.assertEqual(args[1], out["fix_id"])
         self.assertEqual(args[3], [sig])
-        self.assertEqual(args[5:8], (4, 4, 20.0))
+        self.assertEqual(args[5:8], (5, 5, 20.0))   # fallback numbers; the real predict recounts chances
         self.assertEqual(kwargs["days"], 5)
         self.assertEqual(out["prediction"]["status"], "pending")
 

@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 tempfile.tempdir = os.path.realpath(tempfile.gettempdir())   # macOS /var -> /private/var: projects are real paths
+os.environ.setdefault("AGENT_CHECKUP_PROJECTS", tempfile.mkdtemp(prefix="no-transcripts-"))   # never read real ~/.claude
+os.environ["AGENT_CHECKUP_NO_CACHE"] = "1"
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,10 +73,22 @@ class PatternTests(unittest.TestCase):
                 "session": session, "ts": "2026-11-27T10:00:00+00:00", "project": "/p", **kw}
 
     def test_repeat_across_sessions_is_a_pattern_single_is_not(self):
-        facts = [self.f("s1"), self.f("s2"), self.f("s3", err="Exit code 2\nsomething else")]
+        facts = [self.f("s1"), self.f("s2"), self.f("s3"), self.f("s3", err="Exit code 2\nsomething else")]
         ps = core.find_patterns(facts)
         self.assertEqual(len(ps), 1)
-        self.assertEqual((ps[0]["id"], ps[0]["count"], ps[0]["sessions"]), ("P1", 2, 2))
+        self.assertEqual((ps[0]["id"], ps[0]["count"], ps[0]["sessions"]), ("P1", 3, 3))
+
+    def test_two_sessions_or_one_looping_session_is_not_yet_a_pattern(self):
+        self.assertEqual(core.find_patterns([self.f("s1"), self.f("s2")]), [])
+        self.assertEqual(core.find_patterns([self.f("s1")] * 6), [])
+        self.assertEqual(core.find_patterns([self.f(None)] * 3 + [self.f("s1")]), [])   # no session id: not a session
+        self.assertEqual(len(core.find_patterns([self.f("s1"), self.f("s2")], min_sessions=2)), 1)
+
+    def test_fisher_lower(self):
+        self.assertAlmostEqual(core.fisher_lower(2, 2, 0, 3), 0.1)
+        self.assertAlmostEqual(core.fisher_lower(3, 3, 0, 3), 0.05)
+        self.assertEqual(core.fisher_lower(3, 4, 0, 0), 1.0)
+        self.assertAlmostEqual(core.fisher_lower(1, 10, 9, 10), 1.0, places=4)
 
     def test_noise_is_not_a_mistake(self):
         facts = [self.f(s, err="Exit code 1", cmd="grep foo bar.txt") for s in ("a", "b", "c")]

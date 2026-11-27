@@ -1,13 +1,17 @@
-"""Predictions: hit, missed, pending, and the ways a number could be faked. Run: python3 -m unittest discover -s tests"""
+"""Predictions: chances, the luck test, comparison mistakes, side effects, and a rule that does nothing.
+Run: python3 -m unittest discover -s tests"""
 from __future__ import annotations
 
 import datetime as dt
 import json
 import os
+import random
 import sys
 import tempfile
 import unittest
 tempfile.tempdir = os.path.realpath(tempfile.gettempdir())   # macOS /var -> /private/var: projects are real paths
+os.environ.setdefault("AGENT_CHECKUP_PROJECTS", tempfile.mkdtemp(prefix="no-transcripts-"))   # never read real ~/.claude
+os.environ["AGENT_CHECKUP_NO_CACHE"] = "1"
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,9 +20,9 @@ import core  # noqa: E402
 import predict  # noqa: E402
 
 T0 = dt.datetime(2026, 11, 1, 12, 0, tzinfo=dt.timezone.utc)
-PROJ = "/work/app"
 ERR = "Exit code 1\nModuleNotFoundError: No module named 'PIL'"
-OTHER_ERR = "Exit code 1\nfatal: not a git repository"
+CMD = "python3 x.py"
+OTHER_CMD, OTHER_ERR = "git push", "Exit code 128\nfatal: not a git repository"
 
 
 def hours(h):
@@ -26,167 +30,262 @@ def hours(h):
 
 
 class Base(unittest.TestCase):
+    """Fake transcripts in a temp ~/.claude/projects, plus an empty data folder."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        os.environ["AGENT_CHECKUP_DATA"] = self.tmp.name
-        probe = core.failure_fact("Bash", {"command": "python3 x.py"}, ERR, ts="x", session="s", cwd=PROJ)
-        self.sig = core.signature(probe)
-        self.rec = predict.save(PROJ, "fx-1", "No PIL", [self.sig], "use uv", 6, 3, 0.0, now=T0)
+        t = Path(self.tmp.name)
+        self.proj = str(t / "app")
+        os.makedirs(os.path.join(self.proj, ".git"))
+        self.transcripts = t / "projects" / "app"
+        self.transcripts.mkdir(parents=True)
+        self.old_env = {k: os.environ.get(k) for k in ("AGENT_CHECKUP_DATA", "AGENT_CHECKUP_PROJECTS")}
+        os.environ["AGENT_CHECKUP_DATA"] = str(t / "data")
+        os.environ["AGENT_CHECKUP_PROJECTS"] = str(t / "projects")
+        self.sig = core.signature(core.failure_fact("Bash", {"command": CMD}, ERR, ts="x", session="s", cwd=self.proj))
+        self.other_sig = core.signature(core.failure_fact("Bash", {"command": OTHER_CMD}, OTHER_ERR, ts="x",
+                                                          session="s", cwd=self.proj))
+        self.n = 0
 
     def tearDown(self):
-        os.environ.pop("AGENT_CHECKUP_DATA", None)
+        for k, v in self.old_env.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
         self.tmp.cleanup()
 
-    def fact(self, h, session, err=None, cwd=PROJ, event="PostToolUseFailure", interrupt=False, cmd="python3 x.py"):
-        ts = core.iso(hours(h))
-        if event != "PostToolUseFailure":
-            f = {"ts": ts, "event": event, "session": session, "cwd": cwd, "project": core.project_of(cwd)}
-        else:
-            f = core.failure_fact("Bash", {"command": cmd}, err or ERR, ts=ts, session=session, cwd=cwd,
-                                  interrupt=interrupt)
-            f["project"] = cwd
-        fd = core.facts_dir()
-        fd.mkdir(parents=True, exist_ok=True)
-        with open(fd / (ts[:10] + ".jsonl"), "a") as fh:
-            fh.write(json.dumps(f) + "\n")
+    def session(self, h, calls=(), tokens=1000, sid=None, cwd=None):
+        """One transcript. calls = [(command, error or None)]."""
+        self.n += 1
+        sid = sid or "s%03d" % self.n
+        lines, ts = [], core.iso(hours(h))
+        base = {"sessionId": sid, "cwd": cwd or self.proj, "timestamp": ts}
+        lines.append({**base, "type": "user", "message": {"role": "user", "content": "do the task"}})
+        lines.append({**base, "type": "assistant", "message": {"id": "m" + sid, "role": "assistant", "content": [],
+                      "usage": {"input_tokens": tokens, "output_tokens": 0}}})
+        for i, (cmd, err) in enumerate(calls):
+            tid = "%s-t%d" % (sid, i)
+            lines.append({**base, "type": "assistant", "message": {"id": "m%s%d" % (sid, i), "role": "assistant",
+                          "content": [{"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": cmd}}]}})
+            lines.append({**base, "type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "is_error": err is not None, "content": err or "ok"}]}})
+        (self.transcripts / (sid + ".jsonl")).write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+        return sid
 
-    def status(self, now, **kw):
-        recs = predict.check(PROJ, now=now, **kw)
-        return recs[0]
+    def mistake(self, h, **kw):
+        return self.session(h, [(CMD, ERR)], **kw)
+
+    def clean(self, h, **kw):
+        return self.session(h, [(CMD, None)], **kw)
+
+    def idle(self, h, **kw):
+        return self.session(h, [("ls", None)], **kw)
+
+    def history(self, k=3, n=4):
+        """Before the fix: k of n chance sessions had the mistake."""
+        for i in range(n):
+            (self.mistake if i < k else self.clean)(-48 + i)
+
+    def save(self, fid="fx-1", sigs=None, **kw):
+        return predict.save(self.proj, fid, "No PIL", sigs or [self.sig], "use uv", 0, 0, kw.pop("expected", 0.0),
+                            now=T0, **kw)
+
+    def get(self, now, fid="fx-1"):
+        return [r for r in predict.check(self.proj, now=now) if r["fix_id"] == fid][0]
 
 
-class PredictTests(Base):
-    def test_working_fix_is_hit(self):
-        for i, s in enumerate(["a", "b", "c"]):
-            self.fact(1 + i, s, event="SessionEnd")
-        r = self.status(hours(10))
-        self.assertEqual((r["status"], r["after_count"], r["after_sessions"], r["after_rate"]), ("hit", 0, 3, 0.0))
+class BeforeTests(Base):
+    def test_before_counts_chances_not_all_sessions(self):
+        self.history(3, 4)
+        for i in range(10):
+            self.idle(-30 + i)          # sessions that never ran the command are not chances
+        r = self.save()
+        self.assertEqual((r["before_count"], r["before_sessions"], r["before_rate"]), (3, 4, 75.0))
 
-    def test_fix_that_did_not_work_is_missed_after_deadline(self):
-        for i, s in enumerate(["a", "b", "c"]):
-            self.fact(1 + i, s)
-        self.assertEqual(self.status(hours(10))["status"], "pending")  # not yet: deadline not passed, rate too high
-        r = self.status(hours(24 * 8))
-        self.assertEqual((r["status"], r["after_count"], r["after_rate"]), ("missed", 3, 100.0))
+    def test_without_transcripts_falls_back_to_given_numbers(self):
+        r = predict.save(self.proj, "fx-1", "t", [self.sig], "r", 6, 3, None, now=T0)
+        self.assertEqual((r["before_count"], r["before_sessions"]), (3, 3))
+        self.assertEqual(r["expected_rate"], 20.0)
 
-    def test_too_few_sessions_before_deadline_is_pending(self):
-        self.fact(1, "a", event="SessionEnd")
-        self.fact(2, "b", event="SessionEnd")
-        r = self.status(hours(10))
-        self.assertEqual(r["status"], "pending")
-        self.assertIn("not enough sessions yet (2 of 3)", r["note"])
 
-    def test_one_quiet_session_after_deadline_is_not_proof(self):
-        self.fact(1, "a", event="SessionEnd")
-        r = self.status(hours(24 * 8))
-        self.assertEqual(r["status"], "pending")
-        self.assertIn("not enough sessions yet (1 of 3)", r["note"])
-
-    def test_enough_quiet_sessions_after_deadline_is_final_hit(self):
-        for i, s in enumerate("abc"):
-            self.fact(1 + i, s, event="SessionEnd")
-        r = self.status(hours(24 * 8))
-        self.assertEqual((r["status"], r["final"]), ("hit", True))
-
-    def test_zero_sessions_after_deadline_never_hit(self):
-        r = self.status(hours(24 * 30))
-        self.assertEqual(r["status"], "pending")
-        self.assertEqual(r["note"], "no sessions since the fix")
-        self.assertEqual(r["after_sessions"], 0)
-        self.assertIsNone(r["after_rate"])
-
-    def test_other_project_does_not_count(self):
-        for i, s in enumerate(["a", "b", "c"]):
-            self.fact(1 + i, s, cwd="/work/other")
-        r = self.status(hours(24 * 8))
+class VerdictTests(Base):
+    def test_idle_sessions_after_the_fix_prove_nothing(self):
+        self.history()
+        self.save()
+        for i in range(20):
+            self.idle(1 + i)
+        r = self.get(hours(24 * 8))
         self.assertEqual((r["status"], r["after_sessions"]), ("pending", 0))
+        self.assertIn("no session had a chance", r["note"])
 
-    def test_other_signature_not_counted_as_failure_but_counts_as_session(self):
-        for i, s in enumerate(["a", "b", "c"]):
-            self.fact(1 + i, s, err=OTHER_ERR, cmd="git status")
-        r = self.status(hours(10))
-        self.assertEqual((r["status"], r["after_count"], r["after_sessions"]), ("hit", 0, 3))
+    def test_three_clean_chances_could_still_be_luck(self):
+        self.history(3, 4)
+        self.save()
+        for i in range(3):
+            self.clean(1 + i)
+        r = self.get(hours(24 * 8))
+        self.assertEqual(r["status"], "pending")
+        self.assertIn("could still be luck", r["note"])
 
-    def test_facts_before_created_do_not_count(self):
-        for i, s in enumerate(["a", "b", "c"]):
-            self.fact(-5 - i, s)  # old mistakes: neither failures nor sessions after the fix
-        r = self.status(hours(24 * 8))
-        self.assertEqual((r["status"], r["after_count"], r["after_sessions"]), ("pending", 0, 0))
+    def test_enough_clean_chances_is_a_hit_and_final_after_deadline(self):
+        self.history(3, 4)
+        self.save()
+        for i in range(6):
+            self.clean(1 + i)
+        r = self.get(hours(10))
+        self.assertEqual((r["status"], r["final"]), ("hit", False))
+        self.assertIn("early result", r["note"])
+        self.assertIn("no unfixed mistake kept for comparison", r["note"])
+        r = self.get(hours(24 * 8))
+        self.assertEqual((r["status"], r["final"]), ("hit", True))
+        self.assertLess(r["p"], 0.05)
 
-    def test_noise_does_not_count(self):
-        for i, s in enumerate(["a", "b", "c"]):
-            self.fact(1 + i, s, interrupt=True)
-        r = self.status(hours(10))
-        self.assertEqual((r["status"], r["after_count"]), ("hit", 0))
+    def test_two_drop_to_zero_stays_too_early(self):
+        self.history(2, 2)
+        self.save()
+        for i in range(3):
+            self.clean(1 + i)
+        self.assertEqual(self.get(hours(24 * 8))["status"], "pending")
 
-    def test_removed_stays_removed(self):
+    def test_mistake_keeps_happening_is_missed(self):
+        self.history()
+        self.save()
+        for i in range(4):
+            (self.mistake if i % 2 else self.clean)(1 + i)
+        r = self.get(hours(24 * 8))
+        self.assertEqual((r["status"], r["final"], r["after_count"], r["after_sessions"]), ("missed", True, 2, 4))
+
+    def test_early_hit_turns_missed_when_mistakes_come_back(self):
+        self.history()
+        self.save()
+        for i in range(6):
+            self.clean(1 + i)
+        self.assertEqual(self.get(hours(10))["status"], "hit")
+        for i in range(8):
+            self.mistake(30 + i)
+        self.assertEqual(self.get(hours(24 * 8))["status"], "missed")
+
+    def test_sessions_started_before_the_fix_do_not_count_after(self):
+        self.history()
+        self.save()
+        for i in range(6):
+            self.clean(-5 + i * 0.5)        # all started before T0
+        self.assertEqual(self.get(hours(24 * 8))["after_sessions"], 0)
+
+    def test_other_project_and_other_mistake_do_not_count(self):
+        self.history()
+        self.save()
+        other = os.path.join(self.tmp.name, "other")
+        os.makedirs(os.path.join(other, ".git"))
+        for i in range(6):
+            self.mistake(1 + i, cwd=other)
+            self.session(10 + i, [(CMD, None), (OTHER_CMD, OTHER_ERR)])
+        r = self.get(hours(24 * 8))
+        self.assertEqual((r["after_count"], r["after_sessions"], r["status"]), (0, 6, "hit"))
+
+    def test_removed_stays_removed_and_save_twice_keeps_one(self):
+        self.save()
+        self.save()
+        self.assertEqual(len(predict.check(self.proj, now=T0)), 1)
         self.assertEqual(predict.mark_removed("fx-1")["status"], "removed")
-        for i, s in enumerate(["a", "b", "c"]):
-            self.fact(1 + i, s, event="SessionEnd")
-        self.assertEqual(self.status(hours(24 * 8))["status"], "removed")
+        self.assertEqual(self.get(hours(24 * 8))["status"], "removed")
         self.assertIsNone(predict.mark_removed("fx-1"))
-        self.assertIsNone(predict.mark_removed("fx-nope"))
-
-    def test_save_twice_same_fix_one_record_and_removed_kept(self):
-        predict.save(PROJ, "fx-1", "No PIL v2", [self.sig], "use uv", 6, 3, 0.0, now=T0)
-        recs = predict.check(PROJ, now=T0)
-        self.assertEqual(len(recs), 1)
-        self.assertEqual(recs[0]["title"], "No PIL v2")
-        predict.mark_removed("fx-1")
-        new = predict.save(PROJ, "fx-1", "again", [self.sig], "r", 6, 3, 0.0, now=T0)
-        recs = predict.check(PROJ, now=T0)
-        self.assertEqual(sorted(r["status"] for r in recs), ["pending", "removed"])
-        self.assertEqual(len({r["id"] for r in recs}), 2)
+        new = self.save()
         self.assertNotEqual(new["id"], "pr-fx-1")
-
-    def test_statuses_persist_to_disk(self):
-        for i, s in enumerate(["a", "b", "c"]):
-            self.fact(1 + i, s, event="SessionEnd")
-        predict.check(PROJ, now=hours(10))
-        on_disk = json.loads((Path(self.tmp.name) / "predictions.json").read_text())["predictions"]
-        self.assertEqual(on_disk[0]["status"], "hit")
-        self.assertEqual(on_disk[0]["checked"], core.iso(hours(10)))
-        self.assertEqual(on_disk[0]["before_rate"], 200.0)
+        self.assertEqual(sorted(r["status"] for r in predict.check(self.proj, now=T0)), ["pending", "removed"])
 
     def test_cli_list(self):
         self.assertEqual(predict.main(["list", "--json"]), 0)
 
 
-class CriticFixTests(Base):
-    def test_early_hit_turns_missed_when_failures_come_back(self):
-        for i, s in enumerate(["a", "b", "c"]):
-            self.fact(1 + i, s, event="SessionEnd")
-        r = self.status(hours(5))
-        self.assertEqual((r["status"], r["final"]), ("hit", False))
-        self.assertIn("early", r["note"])
-        for i, s in enumerate(["d", "e", "f"]):
-            self.fact(30 + i, s)
-        r = self.status(hours(24 * 8))
-        self.assertEqual((r["status"], r["final"]), ("missed", True))
+class ComparisonTests(Base):
+    """A mistake left unfixed on purpose: if it drops as much as the fixed one, the rule gets no credit."""
 
-    def test_hit_after_deadline_is_final(self):
-        for i, s in enumerate(["a", "b", "c"]):
-            self.fact(1 + i, s, event="SessionEnd")
-        self.assertTrue(self.status(hours(24 * 8))["final"])
-        self.fact(24 * 9, "z")
-        self.assertEqual(self.status(hours(24 * 10))["status"], "hit")
+    def setup_both(self, control_drops: bool):
+        for i in range(4):
+            self.session(-48 + i, [(CMD, ERR if i < 3 else None), (OTHER_CMD, OTHER_ERR if i < 3 else None)])
+        self.save()
+        predict.hold(self.proj, "fx-ctl", "git outside repo", [self.other_sig], now=T0)
+        for i in range(6):
+            self.session(1 + i, [(CMD, None), (OTHER_CMD, None if control_drops else OTHER_ERR)])
 
-    def test_facts_without_session_ids_never_make_a_hit(self):
-        for h in (1, 2, 3):
-            self.fact(h, None, event="SessionEnd")
-        r = self.status(hours(24 * 8))
-        self.assertEqual((r["status"], r["after_sessions"]), ("pending", 0))
+    def test_comparison_dropped_too_means_unclear(self):
+        self.setup_both(control_drops=True)
+        r = self.get(hours(24 * 8))
+        self.assertEqual(r["status"], "unclear")
+        self.assertIn("dropped too", r["note"])
+        ctl = self.get(hours(24 * 8), "fx-ctl")
+        self.assertEqual((ctl["status"], ctl["dropped"]), ("control", True))
+
+    def test_comparison_steady_confirms_the_hit(self):
+        self.setup_both(control_drops=False)
+        r = self.get(hours(24 * 8))
+        self.assertEqual((r["status"], r["final"]), ("hit", True))
+        self.assertIn("did not drop", r["note"])
 
 
-class EvidenceTests(Base):
-    def test_low_old_rate_needs_more_sessions(self):
-        rec = predict.save(PROJ, "fx-low", "rare", [self.sig], "r", 1, 10, 0.0, now=T0)   # 10 per 100 before
-        self.assertEqual(predict.needed_sessions(rec), 30)
-        for i in range(5):
-            self.fact(1 + i, "q%d" % i, event="SessionEnd")
-        r = [x for x in predict.check(PROJ, now=hours(24 * 8)) if x["fix_id"] == "fx-low"][0]
-        self.assertEqual(r["status"], "pending")
-        self.assertIn("(5 of 30)", r["note"])
+class SideEffectTests(Base):
+    def test_tokens_up_more_than_20_percent_is_unclear(self):
+        for i in range(6):
+            self.session(-48 + i, [(CMD, ERR if i < 4 else None)], tokens=1000)
+        self.save()
+        for i in range(6):
+            self.clean(1 + i, tokens=2000)
+        r = self.get(hours(24 * 8))
+        self.assertEqual(r["status"], "unclear")
+        self.assertIn("tokens per session rose", r["note"])
+
+    def test_other_failures_up_is_unclear(self):
+        for i in range(6):
+            self.session(-48 + i, [(CMD, ERR if i < 4 else None)])
+        self.save()
+        for i in range(6):
+            self.session(1 + i, [(CMD, None), (OTHER_CMD, OTHER_ERR), ("make", "Exit code 2\nmake: *** fail")])
+        r = self.get(hours(24 * 8))
+        self.assertEqual(r["status"], "unclear")
+        self.assertIn("other failures", r["note"])
+
+
+class RuleDoesNothingTests(unittest.TestCase):
+    """The grader on made-up data where the rule changes nothing: it must almost never say HIT.
+    Each session runs the command (a chance) with probability q, and a chance turns into the mistake with
+    probability p, the same before and after the fix. q can change after the fix (the agent moves to other work),
+    which is exactly what fooled a per-session count."""
+
+    def false_hits(self, judge, trials=4000, promise=0.2):
+        rnd = random.Random(7)
+        hits = 0
+        for _ in range(trials):
+            p = rnd.choice([0.1, 0.2, 0.3, 0.5, 0.7, 0.9])
+            q1, q2 = rnd.choice([0.2, 0.5, 1.0]), rnd.choice([0.05, 0.2, 0.5, 1.0])
+            s1, s2 = rnd.randint(5, 40), rnd.randint(3, 40)
+            n1 = sum(rnd.random() < q1 for _ in range(s1))
+            n2 = sum(rnd.random() < q2 for _ in range(s2))
+            k1 = sum(rnd.random() < p for _ in range(n1))
+            k2 = sum(rnd.random() < p for _ in range(n2))
+            if k1 < 3:          # a pattern needs 3 sessions with the mistake before anyone can fix it
+                continue
+            hits += judge(k1, n1, k2, n2, s1, s2, promise)
+        return hits / trials
+
+    @staticmethod
+    def new(k1, n1, k2, n2, s1, s2, promise):
+        return predict.decide(k1, n1, k2, n2, round(core.per100(k1, n1) * promise, 2), True)[0] == "hit"
+
+    @staticmethod
+    def old(k1, n1, k2, n2, s1, s2, promise):
+        # v0.1: every session counted, enough sessions, rate at or under the promise, no luck test.
+        before = core.per100(k1, s1)
+        return s2 >= max(3, min(50, -(-300 // max(1, before)))) and core.per100(k2, s2) <= round(before * promise, 2)
+
+    def test_new_grader_almost_never_credits_a_useless_rule(self):
+        for promise in (0.2, 0.5, 1.0):        # an 80% drop, a 50% drop, any drop
+            rate = self.false_hits(self.new, promise=promise)
+            self.assertLess(rate, 0.03, (promise, rate))
+
+    def test_old_v01_grader_credited_useless_rules_when_work_moved(self):
+        old, new = self.false_hits(self.old, promise=0.5), self.false_hits(self.new, promise=0.5)
+        self.assertGreater(old, 3 * new, (old, new))
 
 
 if __name__ == "__main__":

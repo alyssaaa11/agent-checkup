@@ -72,17 +72,33 @@ def propose(project: str, use_history: bool = False) -> dict:
     facts, sessions, hist_state = _gather(project, use_history)
     active = {b["id"]: b for b in agents_md.list_blocks(project)}
     items = []
+    pred = _import("predict")
+    held = set()
+    if pred is not None and hasattr(pred, "check"):
+        try:
+            held = {r.get("fix_id") for r in pred.check(project) if r.get("kind") == "control"}
+        except Exception:
+            held = set()
     for p in core.find_patterns(facts):
         fid = fix_id_for(project, p["signature"])
         if fid in active:
             continue
-        rate = core.per100(p["count"], sessions)
+        k, n = p["sessions"], sessions          # fallback: mistake sessions per 100 sessions
+        if pred is not None and hasattr(pred, "before_stats"):
+            try:
+                b = pred.before_stats(project, [p["signature"]])
+                if b["chances"]:
+                    k, n = b["mistakes"], b["chances"]
+            except Exception:
+                pass
+        rate = core.per100(k, n)
         items.append({"id": p["id"], "fix_id": fid, "signature": p["signature"], "count": p["count"],
-                      "sessions": p["sessions"], "examples": p["examples"], "before_count": p["count"],
-                      "before_sessions": sessions, "before_rate": rate,
-                      "expected_rate": round(rate * 0.2, 2)})
+                      "sessions": p["sessions"], "examples": p["examples"], "before_count": k,
+                      "before_sessions": n, "before_rate": rate, "expected_rate": round(rate * 0.2, 2),
+                      "held_for_comparison": fid in held})
     return {"project": project, "history": hist_state, "failures": len(core.real_failures(facts)),
-            "sessions": sessions, "proposals": items, "active_fixes": sorted(active)}
+            "sessions": sessions, "proposals": items, "active_fixes": sorted(active),
+            "held_for_comparison": sorted(held)}
 
 
 def _title(signature: str) -> str:
@@ -98,17 +114,25 @@ def apply(project: str, signature: str, rule: str, expected=None, days: int = 7,
     count = core.sig_counts(facts).get(signature, 0)
     if not count:
         raise FixError("no recorded failure has this signature, so there is nothing to promise a drop on")
-    before_rate = core.per100(count, sessions)
+    pred = _import("predict")
+    k, n = count, sessions
+    if pred is not None and hasattr(pred, "before_stats"):
+        try:
+            b = pred.before_stats(project, [signature])
+            if b["chances"]:
+                k, n = b["mistakes"], b["chances"]
+        except Exception:
+            pass
+    before_rate = core.per100(k, n)
     expected = round(before_rate * 0.2, 2) if expected is None else round(float(expected), 2)
     fid = fix_id_for(project, signature)
-    meta = "signature: %s | promise: %s -> %s failures per 100 sessions in %d days" % (
+    meta = "signature: %s | promise: %s -> %s per 100 sessions that ran this, in %d days" % (
         signature, before_rate, expected, days)
     path = agents_md.add_block(project, fid, rule, meta)
     line_added = agents_md.ensure_claude_import(project)
     out = {"fix_id": fid, "agents_md": path, "claude_md": agents_md.claude_path(project),
-           "claude_line_added": line_added, "before_count": count, "before_sessions": sessions,
+           "claude_line_added": line_added, "before_count": k, "before_sessions": n,
            "before_rate": before_rate, "expected_rate": expected, "days": days, "prediction": None}
-    pred = _import("predict")
     if pred is None or not hasattr(pred, "save"):
         out["note"] = "The rule is written, but predict.py is missing, so no promise was saved."
         return out
@@ -118,6 +142,22 @@ def apply(project: str, signature: str, rule: str, expected=None, days: int = 7,
     except Exception as exc:
         out["note"] = "The rule is written, but saving the promise failed: %s" % exc
     return out
+
+
+def hold(project: str, signature: str, title=None, days: int = 7, use_history: bool = False) -> dict:
+    """Leaves one repeated mistake unfixed on purpose, so a later checkup can tell a rule's effect from mistakes
+    that stop by themselves. Writes nothing to AGENTS.md."""
+    facts, _, _ = _gather(project, use_history)
+    if not core.sig_counts(facts).get(signature):
+        raise FixError("no recorded failure has this signature")
+    pred = _import("predict")
+    if pred is None or not hasattr(pred, "hold"):
+        raise FixError("predict.py is missing, so a comparison can't be kept")
+    fid = fix_id_for(project, signature)
+    if fid in {b["id"] for b in agents_md.list_blocks(project)}:
+        raise FixError("this mistake already has a rule; remove it first to keep it as a comparison")
+    rec = pred.hold(project, fid, core.redact(title or _title(signature)), [signature], days=days)
+    return {"held": fid, "prediction": rec}
 
 
 def _mark_removed(fid: str):
@@ -166,6 +206,11 @@ def build_parser():
     p.add_argument("--days", type=int, default=7)
     p.add_argument("--title")
     p.add_argument("--history", action="store_true")
+    p = common(sub.add_parser("hold"))
+    p.add_argument("--signature", required=True)
+    p.add_argument("--title")
+    p.add_argument("--days", type=int, default=7)
+    p.add_argument("--history", action="store_true")
     p = common(sub.add_parser("remove"))
     p.add_argument("fix_id")
     common(sub.add_parser("undo-all"))
@@ -179,6 +224,8 @@ def run(argv) -> dict:
         return propose(project, a.history)
     if a.cmd == "apply":
         return apply(project, a.signature, a.rule, a.expected, a.days, a.title, a.history)
+    if a.cmd == "hold":
+        return hold(project, a.signature, a.title, a.days, a.history)
     if a.cmd == "remove":
         return remove(project, a.fix_id)
     return undo_all(project)

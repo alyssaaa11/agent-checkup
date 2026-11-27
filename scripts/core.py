@@ -269,15 +269,16 @@ def sig_counts(facts: list[dict]) -> dict:
     return out
 
 
-def find_patterns(facts: list[dict], min_count: int = 3) -> list[dict]:
-    """Repeated mistakes: a label seen min_count+ times, or in 2+ sessions. Most widespread first."""
+def find_patterns(facts: list[dict], min_sessions: int = 3) -> list[dict]:
+    """Repeated mistakes: a label seen in min_sessions+ different sessions (default 3; 2 is too few to tell a habit
+    from exploring). Many failures inside one session are one agent looping, not a habit. Most widespread first."""
     groups: dict = {}
     for f in real_failures(facts):
         groups.setdefault(signature(f), []).append(f)
     patterns = []
     for sig, fs in groups.items():
-        sessions = {f.get("session") for f in fs}
-        if len(fs) >= min_count or (len(sessions) >= 2 and len(fs) >= 2):
+        sessions = {f.get("session") for f in fs if f.get("session")}
+        if len(sessions) >= max(1, min_sessions):
             fs.sort(key=lambda f: f.get("ts") or "")
             patterns.append({
                 "signature": sig, "count": len(fs), "sessions": len(sessions),
@@ -290,3 +291,32 @@ def find_patterns(facts: list[dict], min_count: int = 3) -> list[dict]:
     for i, p in enumerate(patterns, 1):
         p["id"] = f"P{i}"
     return patterns[:25]
+
+
+# ---------------------------------------------------------------- chances and statistics
+
+def input_command(tool_input: dict) -> str:
+    tin = tool_input or {}
+    return str(tin.get("command") or tin.get("file_path") or tin.get("pattern") or tin.get("url") or "")
+
+
+def use_key(tool: str, command: str) -> str:
+    """tool|command head: what the agent was doing. A session that did this had a chance to make the mistake."""
+    return f"{tool or '?'}|{command_head(command or '')}"
+
+
+def sig_use_key(sig: str) -> str:
+    return "|".join((sig.split("|", 2) + ["", ""])[:2])
+
+
+def fisher_lower(k1: int, n1: int, k2: int, n2: int) -> float:
+    """One-sided Fisher exact test: the chance of seeing k2 or fewer mistake sessions out of n2 after the fix if the
+    rule changed nothing (both periods share one rate). k1 of n1 sessions had the mistake before. Small = real drop."""
+    import math
+    k1, n1, k2, n2 = int(k1), int(n1), int(k2), int(n2)
+    if n1 <= 0 or n2 <= 0:
+        return 1.0
+    total, kt = n1 + n2, k1 + k2
+    denom = math.comb(total, kt)
+    lo = max(0, kt - n1)
+    return min(1.0, sum(math.comb(n2, x) * math.comb(n1, kt - x) for x in range(lo, min(k2, kt) + 1)) / denom)

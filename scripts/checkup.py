@@ -65,7 +65,8 @@ def prediction_view(r: dict) -> dict:
     return {"id": r.get("fix_id") or r.get("id"), "title": r.get("title"), "status": r.get("status"),
             "before_rate": r.get("before_rate"), "expected_rate": r.get("expected_rate"), "after_rate": after,
             "after_count": r.get("after_count"), "after_sessions": r.get("after_sessions"), "deadline": r.get("deadline"),
-            "final": bool(r.get("final")), "note": r.get("note") or "",
+            "final": bool(r.get("final")), "note": r.get("note") or "", "kind": r.get("kind") or "fix", "dropped": bool(r.get("dropped")),
+            "p": r.get("p"), "before_count": r.get("before_count"), "before_sessions": r.get("before_sessions"),
             "predicted_drop": _pct(before, exp), "measured_drop": _pct(before, after) if after is not None else None}
 
 
@@ -84,13 +85,21 @@ def build(project: str | None, use_history: bool = False) -> dict:
             "predictions": preds, "receipts": [receipt(p) for p in preds if p["status"] == "hit" and p["final"]]}
 
 
+def _luck(p) -> str:
+    if p is None:
+        return "n/a"
+    return "under 1%" if p < 0.01 else f"{round(100 * p)}%"
+
+
 def receipt(p: dict) -> str:
     drop = lambda v: "n/a" if v is None else f"-{v}%" if v >= 0 else f"+{-v}%"
     return "\n".join([
         "+----------------------------------------+",
         f"  Fix: {p['title'] or p['id']}",
         f"  Predicted {drop(p['predicted_drop'])}, measured {drop(p['measured_drop'])}",
-        f"  Mistakes per 100 sessions: {p['before_rate']} -> {p['after_rate']}",
+        f"  Mistakes per 100 sessions that ran this: {p['before_rate']} -> {p['after_rate']}",
+        f"  ({p['before_count']} of {p['before_sessions']} before, {p['after_count']} of {p['after_sessions']} after;"
+        f" chance this is luck: {_luck(p['p'])})",
         f"  Get it: {INSTALL_LINE}",
         "+----------------------------------------+"])
 
@@ -120,14 +129,26 @@ def render(r: dict) -> str:
         for p in r["predictions"]:
             name = f"{p['id']} {p['title'] or ''}".strip()
             if p["after_sessions"]:
-                nums = (f"{p['after_rate']} per 100 sessions now ({p['after_count']} failures in "
-                        f"{p['after_sessions']} sessions), promised {p['expected_rate']} or less")
+                nums = (f"{p['after_rate']} per 100 sessions that ran this ({p['after_count']} of "
+                        f"{p['after_sessions']} had the mistake; before: {p['before_count']} of "
+                        f"{p['before_sessions']}), promised {p['expected_rate']} or less")
             else:
-                nums = f"no sessions since the fix yet, promised {p['expected_rate']} per 100 or less"
+                nums = f"no session has run this since the fix yet, promised {p['expected_rate']} per 100 or less"
+            if p["kind"] == "control":
+                L.append(f"  LEFT UNFIXED FOR COMPARISON: {name}: "
+                         + (f"{p['after_count']} of {p['after_sessions']} sessions that ran this had the mistake"
+                            if p["after_sessions"] else "no session has run this since")
+                         + (" (it dropped on its own, so drops elsewhere may be luck too)" if p["dropped"] else ""))
+                continue
+            if p["status"] == "unclear":
+                L.append(f"  UNCLEAR: {name}: {nums}")
+                L.append(f"     {p['note']}")
+                continue
             if p["status"] == "hit" and p["final"]:
-                L.append(f"  HIT: {name}: {nums}")
+                L.append(f"  HIT: {name}: {nums}; chance this is luck: {_luck(p['p'])}")
             elif p["status"] == "hit":
-                L.append(f"  ON TRACK (not final until {(p['deadline'] or '')[:10]}): {name}: {nums}")
+                L.append(f"  ON TRACK (not final until {(p['deadline'] or '')[:10]}): {name}: {nums}; "
+                         f"chance this is luck: {_luck(p['p'])}")
             elif p["status"] == "missed":
                 L.append(f"  MISSED: {name}: {nums}")
                 L.append(f"     To remove it: /agent-checkup:fix remove {p['id']}")

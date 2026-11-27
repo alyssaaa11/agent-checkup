@@ -30,8 +30,15 @@ and report which fixes were removed. Stop there.
    - the mistake in plain words,
    - how often: count and sessions,
    - the rule,
-   - the promise: "this error: X → Y per 100 sessions within 7 days" (use `before_rate` and `expected_rate`).
+   - the promise: "this error: X → Y per 100 sessions that ran this, within 7 days" (use `before_rate` and
+     `expected_rate`).
+   Say plainly that the promise counts only sessions that did the same thing (ran the same command), and that a
+   verdict needs at least 3 such sessions and a drop too big to be luck.
 3. Ask yes or no for each rule (the user may send an edited rule instead). Never write without a yes.
+   When there are 2 or more repeated mistakes, also offer to leave ONE of them unfixed for 7 days as a comparison:
+   "Many mistakes stop by themselves. If this one drops as much as the fixed ones, the rules get no credit."
+   Only with the user's yes, run
+   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/fix.py" --data "${CLAUDE_PLUGIN_DATA}" hold --history --json --signature "<signature>"`.
 4. For each yes run
    `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/fix.py" --data "${CLAUDE_PLUGIN_DATA}" apply --history --json --signature "<signature>" --rule "<approved rule>"`
    (add `--expected <rate>` only if the user asked for a different promise). Quote arguments safely.

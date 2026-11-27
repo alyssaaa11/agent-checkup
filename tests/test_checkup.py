@@ -10,6 +10,8 @@ import tempfile
 import types
 import unittest
 tempfile.tempdir = os.path.realpath(tempfile.gettempdir())   # macOS /var -> /private/var: projects are real paths
+os.environ.setdefault("AGENT_CHECKUP_PROJECTS", tempfile.mkdtemp(prefix="no-transcripts-"))   # never read real ~/.claude
+os.environ["AGENT_CHECKUP_NO_CACHE"] = "1"
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,7 +85,7 @@ class ReportTests(Base):
         self.assertIn("gamma", top[1]["example"])
 
     def test_patterns_listed(self):
-        for s in ("a", "b"):
+        for s in ("a", "b", "c"):
             self.add_failure(s, "Exit code 1\nerror repeated thing")
         text = checkup.render(checkup.build(self.project))
         self.assertIn("Mistakes your agents repeat:", text)
@@ -182,6 +184,26 @@ class HistoryFlagTests(Base):
         self.assertEqual((plain["failures"], plain["sessions"]), (1, 1))
         self.assertEqual((full["failures"], full["sessions"]), (2, 2))
         self.assertTrue(full["history"])
+
+
+class NewStatusTests(PredictionTests):
+    def test_unclear_comparison_and_luck(self):
+        hit = dict(self.rec("fx-hit", "hit", 0.0), p=0.012, before_count=3, before_sessions=3, after_count=0,
+                   after_sessions=6)
+        unclear = dict(self.rec("fx-unc", "unclear", 0.0, "Maybe"), note="a mistake left unfixed dropped too")
+        ctl = dict(self.rec("fx-ctl", "control", 0.0, "Left alone"), kind="control", dropped=True)
+        checkup.predict = types.SimpleNamespace(check=lambda project=None: [hit, unclear, ctl])
+        r = checkup.build(self.project)
+        text = checkup.render(r)
+        self.assertIn("chance this is luck: 1%", text)
+        self.assertIn("0 of 6 had the mistake; before: 3 of 3", text)
+        self.assertIn("UNCLEAR: fx-unc Maybe", text)
+        self.assertIn("a mistake left unfixed dropped too", text)
+        self.assertIn("LEFT UNFIXED FOR COMPARISON: fx-ctl", text)
+        self.assertIn("dropped on its own", text)
+        self.assertNotIn("remove fx-unc", text)
+        self.assertEqual(len(r["receipts"]), 1)
+        self.assertIn("3 of 3 before, 0 of 6 after", r["receipts"][0])
 
 
 class EarlyHitTests(PredictionTests):

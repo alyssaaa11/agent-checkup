@@ -11,6 +11,8 @@ import sys
 import tempfile
 import unittest
 tempfile.tempdir = os.path.realpath(tempfile.gettempdir())   # macOS /var -> /private/var: projects are real paths
+os.environ.setdefault("AGENT_CHECKUP_PROJECTS", tempfile.mkdtemp(prefix="no-transcripts-"))   # never read real ~/.claude
+os.environ["AGENT_CHECKUP_NO_CACHE"] = "1"
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +42,10 @@ class CycleBase(unittest.TestCase):
         self.proj = t / "proj"
         (self.proj / ".git").mkdir(parents=True)
         self.P = str(self.proj)
+        self.transcripts = t / "projects" / "proj"
+        self.transcripts.mkdir(parents=True)
+        self._old_projects = os.environ.get("AGENT_CHECKUP_PROJECTS")
+        os.environ["AGENT_CHECKUP_PROJECTS"] = str(t / "projects")
         self.run_env = dict(os.environ, HOME=str(self.home), AGENT_CHECKUP_DATA=str(self.data),
                             PYTHONDONTWRITEBYTECODE="1")
         self.run_env.pop("CLAUDE_PLUGIN_DATA", None)
@@ -47,6 +53,7 @@ class CycleBase(unittest.TestCase):
         os.environ["AGENT_CHECKUP_DATA"] = str(self.data)
 
     def tearDown(self):
+        os.environ["AGENT_CHECKUP_PROJECTS"] = self._old_projects or tempfile.mkdtemp(prefix="no-transcripts-")
         if self._old is None:
             os.environ.pop("AGENT_CHECKUP_DATA", None)
         else:
@@ -94,6 +101,18 @@ class CycleBase(unittest.TestCase):
                                                cwd=self.P))
         core.append_fact({"ts": core.iso(ts), "event": "SessionEnd", "session": session, "cwd": self.P,
                           "project": core.project_of(self.P), "reason": "other"})
+
+    def transcript(self, session, ts, calls):
+        """A fake Claude Code transcript: calls = [(command, error or None)]. Clean runs are chances too."""
+        base = {"sessionId": session, "cwd": self.P}
+        lines = [{**base, "type": "user", "timestamp": core.iso(ts), "message": {"role": "user", "content": "go"}}]
+        for i, (cmd, err) in enumerate(calls):
+            tid, t = "%s-%d" % (session, i), core.iso(ts + dt.timedelta(minutes=i + 1))
+            lines.append({**base, "type": "assistant", "timestamp": t, "message": {"id": "m" + tid, "role": "assistant",
+                          "content": [{"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": cmd}}]}})
+            lines.append({**base, "type": "user", "timestamp": t, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "is_error": err is not None, "content": err or "ok"}]}})
+        (self.transcripts / (session + ".jsonl")).write_text("\n".join(json.dumps(x) for x in lines) + "\n")
 
     def seed_before(self):
         for s in ("s1", "s2", "s3"):
@@ -174,14 +193,14 @@ class FullCycle(CycleBase):
         statuses = {p["fix_id"]: p["status"] for p in self.run_json("predict.py", "check", "--project", self.P, "--json")}
         self.assertEqual(statuses, {fid_a: "pending", fid_b: "pending"})
 
-        # 5. three new sessions after the fix: A never happens again, B keeps happening
+        # 5. six new sessions after the fix run both commands: A now works every time, B keeps failing.
+        #    (Sessions that never ran A would prove nothing: they had no chance to make the mistake.)
         self.backdate_predictions()
         base = core.now() - dt.timedelta(days=1, hours=-2)  # after "created" (2 days ago), before now
-        for i, s in enumerate(("s4", "s5", "s6")):
-            ts = base - dt.timedelta(hours=3 - i)
-            self.late_fact(s, ts)
+        for i in range(6):
+            s, ts = "s%d" % (4 + i), base - dt.timedelta(hours=6 - i)
+            self.transcript(s, ts, [(CMD_A, None), (CMD_B, ERR_B)])
             self.late_fact(s, ts + dt.timedelta(minutes=5), CMD_B, ERR_B)
-            self.late_fact(s, ts + dt.timedelta(minutes=6), CMD_B, ERR_B)
 
         # 6. hit and missed, and checkup shows the removal line only for the missed one
         report_text = self.run_cli("checkup.py", "--project", self.P).stdout

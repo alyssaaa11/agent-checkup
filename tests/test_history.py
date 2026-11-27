@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 tempfile.tempdir = os.path.realpath(tempfile.gettempdir())   # macOS /var -> /private/var: projects are real paths
+os.environ.setdefault("AGENT_CHECKUP_PROJECTS", tempfile.mkdtemp(prefix="no-transcripts-"))   # never read real ~/.claude
+os.environ["AGENT_CHECKUP_NO_CACHE"] = "1"
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -148,7 +150,11 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(([f["error"] for f in facts], n), (["fail A"], 1))
             self.assertEqual(history.load()[1], 2)
             write(self.root / "b" / "s3.jsonl", [use("c", "Bash", {"command": "x"}, self.ts, "s3", str(other))])
-            self.assertEqual(history.load()[1], 2)  # served from the cache
+            os.environ.pop("AGENT_CHECKUP_NO_CACHE", None)   # this test checks the cache itself
+            try:
+                self.assertEqual(history.load()[1], 2)  # served from the cache
+            finally:
+                os.environ["AGENT_CHECKUP_NO_CACHE"] = "1"
             self.assertTrue((Path(os.environ["AGENT_CHECKUP_DATA"]) / "history.json").exists())
         finally:
             history.default_root = orig
