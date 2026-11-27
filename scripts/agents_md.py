@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 sys.dont_write_bytecode = True   # never write .pyc files into the plugin folder
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -52,12 +53,18 @@ def _write(path: str, data: bytes) -> None:
     """Atomic: temp file in the same folder, then rename. A symlinked file is written at its target, so the link
     stays a link (AGENTS.md -> shared-rules.md keeps working and the target gets the rule)."""
     path = os.path.realpath(path)
-    tmp = path + ".agent-checkup.tmp"
-    with open(tmp, "wb") as fh:
-        fh.write(data)
-    if os.path.exists(path):
-        shutil.copymode(path, tmp)
-    os.replace(tmp, path)
+    # A new, uniquely named temp file (O_EXCL): never opens or truncates a file that already exists.
+    fd, tmp = tempfile.mkstemp(prefix=".agent-checkup-", suffix=".tmp", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        if os.path.exists(path):
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 
 def _eol_of(data: bytes) -> bytes:

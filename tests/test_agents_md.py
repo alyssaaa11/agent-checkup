@@ -227,5 +227,14 @@ class ReviewerFixTests(Base):
         self.assertEqual(self.agents.read_bytes(), user)
 
 
+class TempFileTests(Base):
+    def test_existing_file_with_the_old_temp_name_is_untouched(self):
+        other = Path(self.p, "AGENTS.md.agent-checkup.tmp")
+        other.write_bytes(b"someone else's file\n")
+        agents_md.add_block(self.p, "fx-aaaa1111", "R1.", META)
+        self.assertEqual(other.read_bytes(), b"someone else's file\n")
+        self.assertEqual(sorted(x.name for x in Path(self.p).iterdir()), ["AGENTS.md", "AGENTS.md.agent-checkup.tmp"])
+
+
 if __name__ == "__main__":
     unittest.main()
