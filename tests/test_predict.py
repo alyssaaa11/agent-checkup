@@ -143,5 +143,31 @@ class PredictTests(Base):
         self.assertEqual(predict.main(["list", "--json"]), 0)
 
 
+class CriticFixTests(Base):
+    def test_early_hit_turns_missed_when_failures_come_back(self):
+        for i, s in enumerate(["a", "b", "c"]):
+            self.fact(1 + i, s, event="SessionEnd")
+        r = self.status(hours(5))
+        self.assertEqual((r["status"], r["final"]), ("hit", False))
+        self.assertIn("early", r["note"])
+        for i, s in enumerate(["d", "e", "f"]):
+            self.fact(30 + i, s)
+        r = self.status(hours(24 * 8))
+        self.assertEqual((r["status"], r["final"]), ("missed", True))
+
+    def test_hit_after_deadline_is_final(self):
+        for i, s in enumerate(["a", "b", "c"]):
+            self.fact(1 + i, s, event="SessionEnd")
+        self.assertTrue(self.status(hours(24 * 8))["final"])
+        self.fact(24 * 9, "z")
+        self.assertEqual(self.status(hours(24 * 10))["status"], "hit")
+
+    def test_facts_without_session_ids_never_make_a_hit(self):
+        for h in (1, 2, 3):
+            self.fact(h, None, event="SessionEnd")
+        r = self.status(hours(24 * 8))
+        self.assertEqual((r["status"], r["after_sessions"]), ("pending", 0))
+
+
 if __name__ == "__main__":
     unittest.main()

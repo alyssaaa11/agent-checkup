@@ -175,5 +175,16 @@ class UndoAllTests(Base):
         self.assertEqual(self.claude.read_bytes(), b"mine only\n")
 
 
+class CriticFixTests(Base):
+    def test_user_added_second_import_line_survives_undo(self):
+        self.claude.write_bytes(b"# Claude\n")
+        agents_md.add_block(self.p, "fx-aaaa1111", "R1.", META)
+        agents_md.ensure_claude_import(self.p)
+        self.claude.write_bytes(self.claude.read_bytes() + b"notes\n@AGENTS.md\n")   # the user adds their own
+        before = self.claude.read_bytes()
+        agents_md.undo_all(self.p)
+        self.assertEqual(self.claude.read_bytes(), before)
+
+
 if __name__ == "__main__":
     unittest.main()

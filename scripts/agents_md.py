@@ -243,9 +243,10 @@ def _remove_import(project: str) -> bool:
         return False
     lines = _split(data)
     idx = _import_lines(lines)
-    if not idx:
+    if len(idx) != 1:
+        # None left, or the user has added their own @AGENTS.md line too: theirs stays, so the import stays.
         return False
-    k = idx[-1]
+    k = idx[0]
     lines = _cut_lines(lines, k, k, blank_before=False)
     rest = b"".join(lines)
     if _state().get(project, {}).get("claude_created") and not rest.strip():

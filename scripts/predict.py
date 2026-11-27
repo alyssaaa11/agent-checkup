@@ -5,11 +5,13 @@ Storage: data_dir()/predictions.json = {"predictions": [...]}. Written atomicall
 How a prediction is measured (live hook facts only, from `created` up to `now`, in the record's project):
 - after_count    = real failures (core.real_failures: noise such as interrupts is dropped) whose core.signature is in
                    the record's signatures.
-- after_sessions = distinct sessions among ALL those facts. No facts at all = 0 sessions (never 1), so "no data"
-                   can never look like a hit.
+- after_sessions = distinct session ids among ALL those facts. Facts without a session id count for nothing, and no
+                   facts at all = 0 sessions (never 1), so "no data" can never look like a hit.
 - after_rate     = core.per100(after_count, after_sessions); None while after_sessions is 0.
 
-Verdict (a record that is already hit, missed or removed is never measured again, so a verdict cannot flip):
+Verdict. "missed" and "removed" are final. A "hit" reached before the deadline is early: it is measured again at
+every check until the deadline, so failures that come back later turn it into "missed". Only a hit measured at or
+after the deadline is final (`final: true`).
 - hit:     (deadline passed OR after_sessions >= min_sessions) AND after_sessions >= 1 AND after_rate <= expected_rate
 - missed:  deadline passed AND after_sessions >= 1 AND after_rate > expected_rate
 - pending: everything else, with a plain-words `note`:
@@ -70,7 +72,7 @@ def _measure(rec: dict, now: dt.datetime, min_sessions: int) -> None:
     facts = core.load_facts(since=created, until=now, project=rec.get("project")) if created else []
     sigs = set(rec.get("signatures") or [])
     count = sum(1 for f in core.real_failures(facts) if core.signature(f) in sigs)
-    n = core.sessions_in(facts) if facts else 0
+    n = len({f.get("session") for f in facts if f.get("session")})
     rate = core.per100(count, n) if n else None
     passed = bool(deadline and now >= deadline)
     expected = rec.get("expected_rate") or 0
@@ -84,7 +86,10 @@ def _measure(rec: dict, now: dt.datetime, min_sessions: int) -> None:
         note = "no sessions since the fix"
     else:
         note = f"not enough sessions yet ({n} of {min_sessions})"
-    rec.update(status=status, checked=core.iso(now), after_rate=rate, after_count=count, after_sessions=n, note=note)
+    if status == "hit" and not passed:
+        note = "early result: checked again until " + (rec.get("deadline") or "")[:10]
+    rec.update(status=status, checked=core.iso(now), after_rate=rate, after_count=count, after_sessions=n, note=note,
+               final=status in ("hit", "missed") and passed or status == "missed")
 
 
 def check(project: str | None = None, now: dt.datetime | None = None, min_sessions: int = 3) -> list:
@@ -93,7 +98,8 @@ def check(project: str | None = None, now: dt.datetime | None = None, min_sessio
     t = now or core.now()
     recs = _load()
     for r in recs:
-        if r.get("status") == "pending" and (project is None or r.get("project") == project):
+        live = r.get("status") == "pending" or (r.get("status") == "hit" and not r.get("final"))
+        if live and (project is None or r.get("project") == project):
             _measure(r, t, min_sessions)
     _store(recs)
     out = [r for r in recs if project is None or r.get("project") == project]

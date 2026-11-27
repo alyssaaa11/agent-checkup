@@ -109,7 +109,7 @@ def apply(project: str, signature: str, rule: str, expected=None, days: int = 7,
         out["note"] = "The rule is written, but predict.py is missing, so no promise was saved."
         return out
     try:
-        out["prediction"] = pred.save(project, fid, title or _title(signature), [signature], core.redact(rule.strip()),
+        out["prediction"] = pred.save(project, fid, core.redact(title or _title(signature)), [signature], core.redact(rule.strip()),
                                       count, sessions, expected, days=days)
     except Exception as exc:
         out["note"] = "The rule is written, but saving the promise failed: %s" % exc
