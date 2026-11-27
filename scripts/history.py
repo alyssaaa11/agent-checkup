@@ -10,6 +10,7 @@ import datetime as dt
 import json
 import os
 import sys
+sys.dont_write_bytecode = True   # never write .pyc files into the plugin folder
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -46,7 +47,7 @@ def _small_input(inp) -> dict:
             return inp
     except (TypeError, ValueError):
         return {}
-    return {k: (v[:500] if isinstance(v, str) else v) for k, v in list(inp.items())[:6]
+    return {k: (core.redact(v)[:500] if isinstance(v, str) else v) for k, v in list(inp.items())[:6]
             if isinstance(v, (str, int, float, bool))}
 
 

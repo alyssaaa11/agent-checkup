@@ -12,7 +12,8 @@ How a prediction is measured (live hook facts only, from `created` up to `now`, 
 Verdict. "missed" and "removed" are final. A "hit" reached before the deadline is early: it is measured again at
 every check until the deadline, so failures that come back later turn it into "missed". Only a hit measured at or
 after the deadline is final (`final: true`).
-- hit:     (deadline passed OR after_sessions >= min_sessions) AND after_sessions >= 1 AND after_rate <= expected_rate
+- hit:     after_sessions >= needed_sessions (at least min_sessions, and enough that ~3 failures would show at the
+           old rate; also after the deadline) AND after_rate <= expected_rate
 - missed:  deadline passed AND after_sessions >= 1 AND after_rate > expected_rate
 - pending: everything else, with a plain-words `note`:
     deadline passed, 0 sessions  -> "no sessions since the fix"
@@ -28,6 +29,7 @@ import datetime as dt
 import json
 import os
 import sys
+sys.dont_write_bytecode = True   # never write .pyc files into the plugin folder
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import core  # noqa: E402
@@ -66,6 +68,14 @@ def save(project, fix_id, title, signatures, rule, before_count, before_sessions
     return rec
 
 
+def needed_sessions(rec: dict, min_sessions: int = 3, cap: int = 50) -> int:
+    """Sessions needed before a hit can be called: enough that, at the old rate, about 3 of these failures would have
+    shown up. A few quiet sessions never prove a fix (old rate 50 per 100 -> 6 sessions; 10 per 100 -> 30)."""
+    before = rec.get("before_rate") or 0
+    need = -(-300 // before) if before > 0 else min_sessions
+    return int(max(min_sessions, min(cap, need)))
+
+
 def _measure(rec: dict, now: dt.datetime, min_sessions: int) -> None:
     created = core.parse_ts(rec.get("created", ""))
     deadline = core.parse_ts(rec.get("deadline", ""))
@@ -75,17 +85,18 @@ def _measure(rec: dict, now: dt.datetime, min_sessions: int) -> None:
     n = len({f.get("session") for f in facts if f.get("session")})
     rate = core.per100(count, n) if n else None
     passed = bool(deadline and now >= deadline)
+    need = needed_sessions(rec, min_sessions)
     expected = rec.get("expected_rate") or 0
     note = ""
     status = "pending"
-    if n >= 1 and (passed or n >= min_sessions) and rate <= expected:
+    if n >= need and rate <= expected:
         status = "hit"
     elif passed and n >= 1 and rate > expected:
         status = "missed"
     elif passed and n == 0:
         note = "no sessions since the fix"
     else:
-        note = f"not enough sessions yet ({n} of {min_sessions})"
+        note = f"not enough sessions yet ({n} of {need})"
     if status == "hit" and not passed:
         note = "early result: checked again until " + (rec.get("deadline") or "")[:10]
     rec.update(status=status, checked=core.iso(now), after_rate=rate, after_count=count, after_sessions=n, note=note,

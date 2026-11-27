@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())   # macOS /var -> /private/var: projects are real paths
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -141,6 +142,32 @@ class DataArgTests(unittest.TestCase):
                                 "--project", d], env=env, capture_output=True, text=True, cwd=d)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("make", r.stdout)
+
+
+class ReviewerRedactTests(unittest.TestCase):
+    def test_more_secret_formats(self):
+        cases = ["sk" + "_live_" + "a1B2c3D4e5F6g7H8", "AI" + "za" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6",
+                 "https://hooks.slack.com/services/" + "T000/B000/XXXXsecret", "np" + "m_" + "a1b2c3d4e5f6g7h8i9j0",
+                 "h" + "f_" + "a1b2c3d4e5f6g7h8i9j0k1"]
+        for c in cases:
+            self.assertNotIn(c, core.redact("x " + c + " y"), c)
+        self.assertNotIn("hunter22", core.redact("postgres://bob:" + "hunter22" + "@db/x"))
+        self.assertNotIn("hunter22", core.redact("mysql -u bob -p" + "hunter22"))
+        self.assertNotIn("abc", core.redact("PASSWORD=" + "abc"))
+
+    def test_secret_on_the_cut_line_is_not_kept(self):
+        f = core.failure_fact("mcp__x", {"q": "z" * 283 + " " + "sk" + "-" + "abcdefghijklmnop1234"}, "Exit code 1",
+                              ts="t", session="s", cwd="/")
+        self.assertNotIn("sk-abc", f["command"])
+
+    def test_project_paths_are_normalised(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, ".git"))
+            real = os.path.realpath(d)
+            forms = [d + "/", os.path.join(d, "."), real, real.replace("/private/var/", "/var/", 1)]
+            self.assertTrue(any(f != real and not f.startswith(real) for f in forms))   # a symlinked form is tested
+            for form in forms:
+                self.assertEqual(core.project_of(form), real)
 
 
 if __name__ == "__main__":

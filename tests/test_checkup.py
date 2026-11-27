@@ -9,6 +9,7 @@ import sys
 import tempfile
 import types
 import unittest
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())   # macOS /var -> /private/var: projects are real paths
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +34,7 @@ class Base(unittest.TestCase):
         os.environ.pop("AGENT_CHECKUP_DATA", None)
         self.tmp.cleanup()
 
-    def fail(self, session, error, command="npm test", tool="Bash"):
+    def add_failure(self, session, error, command="npm test", tool="Bash"):
         self.n += 1
         core.append_fact(core.failure_fact(tool, {"command": command}, error, ts=core.iso(), session=session,
                                            cwd=self.project, tool_use_id=f"id{self.n}"))
@@ -52,9 +53,9 @@ class Base(unittest.TestCase):
 class ReportTests(Base):
     def test_numbers(self):
         for s in ("a", "b"):
-            self.fail(s, "Exit code 1\nModuleNotFoundError: No module named foo")
-        self.fail("a", "Exit code 1\nModuleNotFoundError: No module named foo")
-        self.fail("c", "Exit code 2\nfatal: not a git repository", command="git status")
+            self.add_failure(s, "Exit code 1\nModuleNotFoundError: No module named foo")
+        self.add_failure("a", "Exit code 1\nModuleNotFoundError: No module named foo")
+        self.add_failure("c", "Exit code 2\nfatal: not a git repository", command="git status")
         self.other_event("d")
         self.other_event("e")  # sessions with no failures still count
         r = checkup.build(self.project)
@@ -62,18 +63,18 @@ class ReportTests(Base):
         self.assertIn("4 failures in 5 sessions (80.0 per 100 sessions)", checkup.render(r))
 
     def test_noise_not_counted(self):
-        self.fail("a", "Exit code 1", command="grep foo bar.txt")
-        self.fail("a", "Exit code 2\nreal error here")
+        self.add_failure("a", "Exit code 1", command="grep foo bar.txt")
+        self.add_failure("a", "Exit code 2\nreal error here")
         self.assertEqual(checkup.build(self.project)["failures"], 1)
 
     def test_top_causes_order_and_limit(self):
         for i in range(4):
-            self.fail("s1", "Exit code 1\nerror alpha happened", command="make")
+            self.add_failure("s1", "Exit code 1\nerror alpha happened", command="make")
         for i in range(2):
-            self.fail("s2", "Exit code 1\nerror beta happened", command="cargo build")
+            self.add_failure("s2", "Exit code 1\nerror beta happened", command="cargo build")
         for s in ("s3", "s4", "s5"):
-            self.fail(s, "Exit code 1\nerror gamma happened", command="go run")
-        self.fail("s6", "Exit code 1\nerror delta happened", command="pip install")
+            self.add_failure(s, "Exit code 1\nerror gamma happened", command="go run")
+        self.add_failure("s6", "Exit code 1\nerror delta happened", command="pip install")
         top = checkup.build(self.project)["top_causes"]
         self.assertEqual(len(top), 3)
         self.assertEqual([c["count"] for c in top], [4, 3, 2])
@@ -83,7 +84,7 @@ class ReportTests(Base):
 
     def test_patterns_listed(self):
         for s in ("a", "b"):
-            self.fail(s, "Exit code 1\nerror repeated thing")
+            self.add_failure(s, "Exit code 1\nerror repeated thing")
         text = checkup.render(checkup.build(self.project))
         self.assertIn("Mistakes your agents repeat:", text)
         self.assertIn("P1:", text)
@@ -94,7 +95,7 @@ class ReportTests(Base):
         self.assertIn("--history", text)
 
     def test_json_shape(self):
-        self.fail("a", "Exit code 1\nboom")
+        self.add_failure("a", "Exit code 1\nboom")
         out = json.loads(self.run_main("--json"))
         self.assertEqual(set(out), {"project", "days", "history", "failures", "sessions", "per100", "top_causes",
                                     "patterns", "predictions", "receipts"})
@@ -102,7 +103,7 @@ class ReportTests(Base):
         self.assertEqual(set(out["top_causes"][0]), {"signature", "label", "count", "sessions", "example"})
 
     def test_other_project_excluded_unless_all(self):
-        self.fail("a", "Exit code 1\nboom")
+        self.add_failure("a", "Exit code 1\nboom")
         core.append_fact(core.failure_fact("Bash", {"command": "x"}, "Exit code 1\nelsewhere", ts=core.iso(),
                                            session="z", cwd=self.tmp.name + "/elsewhere"))
         self.assertEqual(checkup.build(self.project)["failures"], 1)
@@ -110,7 +111,7 @@ class ReportTests(Base):
 
     def test_works_without_predict(self):
         checkup.predict = None
-        self.fail("a", "Exit code 1\nboom")
+        self.add_failure("a", "Exit code 1\nboom")
         r = checkup.build(self.project)
         self.assertEqual(r["predictions"], [])
         self.assertNotIn("Predictions:", checkup.render(r))
@@ -123,8 +124,9 @@ class ReportTests(Base):
 
 
 class PredictionTests(Base):
-    def rec(self, fix_id, status, after, title="Use uv"):
+    def rec(self, fix_id, status, after, title="Use uv", final=None):
         return {"id": fix_id, "fix_id": fix_id, "title": title, "status": status, "before_rate": 100.0,
+                "final": status in ("hit", "missed") if final is None else final,
                 "expected_rate": 20.0, "after_rate": after, "after_count": 1, "after_sessions": 5,
                 "deadline": "2026-12-01T00:00:00+00:00"}
 
@@ -180,6 +182,21 @@ class HistoryFlagTests(Base):
         self.assertEqual((plain["failures"], plain["sessions"]), (1, 1))
         self.assertEqual((full["failures"], full["sessions"]), (2, 2))
         self.assertTrue(full["history"])
+
+
+class EarlyHitTests(PredictionTests):
+    def test_early_hit_shows_on_track_and_gets_no_receipt(self):
+        recs = [self.rec("fx-early", "hit", 0.0, final=False)]
+        stub = types.ModuleType("predict")
+        stub.check = lambda project=None, now=None: recs
+        old = sys.modules.get("predict")
+        checkup.predict = stub
+        try:
+            r = checkup.build(self.project)
+            self.assertEqual(r["receipts"], [])
+            self.assertIn("ON TRACK (not final until 2026-12-01)", checkup.render(r))
+        finally:
+            checkup.predict = old if old is not None else checkup.predict
 
 
 if __name__ == "__main__":

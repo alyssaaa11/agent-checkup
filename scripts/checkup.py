@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import os
 import sys
+sys.dont_write_bytecode = True   # never write .pyc files into the plugin folder
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import core  # noqa: E402
@@ -64,6 +65,7 @@ def prediction_view(r: dict) -> dict:
     return {"id": r.get("fix_id") or r.get("id"), "title": r.get("title"), "status": r.get("status"),
             "before_rate": r.get("before_rate"), "expected_rate": r.get("expected_rate"), "after_rate": after,
             "after_count": r.get("after_count"), "after_sessions": r.get("after_sessions"), "deadline": r.get("deadline"),
+            "final": bool(r.get("final")), "note": r.get("note") or "",
             "predicted_drop": _pct(before, exp), "measured_drop": _pct(before, after) if after is not None else None}
 
 
@@ -79,7 +81,7 @@ def build(project: str | None, use_history: bool = False) -> dict:
     return {"project": project, "days": DAYS, "history": use_history, "failures": len(fails), "sessions": sessions,
             "per100": core.per100(len(fails), sessions) if sessions else 0.0,
             "top_causes": top_causes(fails), "patterns": core.find_patterns(fails),
-            "predictions": preds, "receipts": [receipt(p) for p in preds if p["status"] == "hit"]}
+            "predictions": preds, "receipts": [receipt(p) for p in preds if p["status"] == "hit" and p["final"]]}
 
 
 def receipt(p: dict) -> str:
@@ -117,14 +119,21 @@ def render(r: dict) -> str:
         L += ["", "Predictions:"]
         for p in r["predictions"]:
             name = f"{p['id']} {p['title'] or ''}".strip()
-            nums = f"{p['after_rate']} per 100 sessions now ({p['after_count']} failures in {p['after_sessions']} sessions), promised {p['expected_rate']} or less"
-            if p["status"] == "hit":
+            if p["after_sessions"]:
+                nums = (f"{p['after_rate']} per 100 sessions now ({p['after_count']} failures in "
+                        f"{p['after_sessions']} sessions), promised {p['expected_rate']} or less")
+            else:
+                nums = f"no sessions since the fix yet, promised {p['expected_rate']} per 100 or less"
+            if p["status"] == "hit" and p["final"]:
                 L.append(f"  HIT: {name}: {nums}")
+            elif p["status"] == "hit":
+                L.append(f"  ON TRACK (not final until {(p['deadline'] or '')[:10]}): {name}: {nums}")
             elif p["status"] == "missed":
                 L.append(f"  MISSED: {name}: {nums}")
                 L.append(f"     To remove it: /agent-checkup:fix remove {p['id']}")
             else:
-                L.append(f"  PENDING: {name}: {nums}; checking until {p['deadline']}")
+                L.append(f"  PENDING: {name}: {nums}; checking until {(p['deadline'] or '')[:10]}"
+                         + (f" ({p['note']})" if p["note"] else ""))
     if r["receipts"]:
         L += ["", "Fix receipts:"] + [x for rc in r["receipts"] for x in (rc, "")][:-1]
     return "\n".join(L)
@@ -137,7 +146,7 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--project", help="project folder (default: the one you are in)")
     a = ap.parse_args(core.take_data_arg(sys.argv[1:] if argv is None else argv))
-    project = None if a.all else (a.project or core.project_of(os.getcwd()))
+    project = None if a.all else core.project_of(a.project or os.getcwd())
     r = build(project, a.history)
     print(json.dumps(r, indent=2, ensure_ascii=False) if a.json else render(r))
     return 0

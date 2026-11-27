@@ -8,6 +8,7 @@ import sys
 import tempfile
 import types
 import unittest
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())   # macOS /var -> /private/var: projects are real paths
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]

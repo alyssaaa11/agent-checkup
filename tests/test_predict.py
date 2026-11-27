@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())   # macOS /var -> /private/var: projects are real paths
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,9 +76,17 @@ class PredictTests(Base):
         self.assertEqual(r["status"], "pending")
         self.assertIn("not enough sessions yet (2 of 3)", r["note"])
 
-    def test_deadline_with_some_sessions_and_zero_failures_is_hit(self):
+    def test_one_quiet_session_after_deadline_is_not_proof(self):
         self.fact(1, "a", event="SessionEnd")
-        self.assertEqual(self.status(hours(24 * 8))["status"], "hit")
+        r = self.status(hours(24 * 8))
+        self.assertEqual(r["status"], "pending")
+        self.assertIn("not enough sessions yet (1 of 3)", r["note"])
+
+    def test_enough_quiet_sessions_after_deadline_is_final_hit(self):
+        for i, s in enumerate("abc"):
+            self.fact(1 + i, s, event="SessionEnd")
+        r = self.status(hours(24 * 8))
+        self.assertEqual((r["status"], r["final"]), ("hit", True))
 
     def test_zero_sessions_after_deadline_never_hit(self):
         r = self.status(hours(24 * 30))
@@ -167,6 +176,17 @@ class CriticFixTests(Base):
             self.fact(h, None, event="SessionEnd")
         r = self.status(hours(24 * 8))
         self.assertEqual((r["status"], r["after_sessions"]), ("pending", 0))
+
+
+class EvidenceTests(Base):
+    def test_low_old_rate_needs_more_sessions(self):
+        rec = predict.save(PROJ, "fx-low", "rare", [self.sig], "r", 1, 10, 0.0, now=T0)   # 10 per 100 before
+        self.assertEqual(predict.needed_sessions(rec), 30)
+        for i in range(5):
+            self.fact(1 + i, "q%d" % i, event="SessionEnd")
+        r = [x for x in predict.check(PROJ, now=hours(24 * 8)) if x["fix_id"] == "fx-low"][0]
+        self.assertEqual(r["status"], "pending")
+        self.assertIn("(5 of 30)", r["note"])
 
 
 if __name__ == "__main__":

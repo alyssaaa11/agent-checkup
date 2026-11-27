@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())   # macOS /var -> /private/var: projects are real paths
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -184,6 +185,46 @@ class CriticFixTests(Base):
         before = self.claude.read_bytes()
         agents_md.undo_all(self.p)
         self.assertEqual(self.claude.read_bytes(), before)
+
+
+class ReviewerFixTests(Base):
+    def test_symlinked_agents_md_stays_a_link_and_target_gets_the_rule(self):
+        target = Path(self.p, "shared-rules.md")
+        target.write_bytes(b"# Shared\n")
+        self.agents.symlink_to("shared-rules.md")
+        agents_md.add_block(self.p, "fx-aaaa1111", "R1.", META)
+        self.assertTrue(self.agents.is_symlink())
+        self.assertIn(b"R1.", target.read_bytes())
+        agents_md.undo_all(self.p)
+        self.assertTrue(self.agents.is_symlink())
+        self.assertEqual(target.read_bytes(), b"# Shared\n")
+
+    def test_claude_md_linked_to_agents_md_gets_no_import(self):
+        self.agents.write_bytes(b"# Rules\n")
+        self.claude.symlink_to("AGENTS.md")
+        agents_md.add_block(self.p, "fx-aaaa1111", "R1.", META)
+        self.assertFalse(agents_md.ensure_claude_import(self.p))
+        self.assertTrue(self.claude.is_symlink())
+        self.assertNotIn(b"@AGENTS.md", self.agents.read_bytes())
+        agents_md.undo_all(self.p)
+        self.assertTrue(self.claude.is_symlink())
+        self.assertEqual(self.agents.read_bytes(), b"# Rules\n")
+
+    def test_marker_text_in_a_code_fence_is_the_users(self):
+        user = (b"# Mine\n\n```\n<!-- agent-checkup:fix fx-demo1 -->\nexample\n<!-- /agent-checkup:fix fx-demo1 -->\n```\n")
+        self.agents.write_bytes(user)
+        self.assertEqual(agents_md.list_blocks(self.p), [])
+        agents_md.add_block(self.p, "fx-demo1", "R1.", META)
+        agents_md.undo_all(self.p)
+        self.assertEqual(self.agents.read_bytes(), user)
+
+    def test_stray_start_marker_keeps_users_lines(self):
+        user = b"# Mine\n<!-- agent-checkup:fix fx-aaaa1111 -->\nnote\n"
+        self.agents.write_bytes(user)
+        agents_md.add_block(self.p, "fx-aaaa1111", "R1.", META)
+        self.assertEqual([b["id"] for b in agents_md.list_blocks(self.p)], ["fx-aaaa1111"])
+        agents_md.remove_block(self.p, "fx-aaaa1111")
+        self.assertEqual(self.agents.read_bytes(), user)
 
 
 if __name__ == "__main__":

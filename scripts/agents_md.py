@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import sys
+sys.dont_write_bytecode = True   # never write .pyc files into the plugin folder
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import core  # noqa: E402
@@ -48,7 +49,9 @@ def _read(path: str):
 
 
 def _write(path: str, data: bytes) -> None:
-    """Atomic: temp file in the same folder, then rename."""
+    """Atomic: temp file in the same folder, then rename. A symlinked file is written at its target, so the link
+    stays a link (AGENTS.md -> shared-rules.md keeps working and the target gets the rule)."""
+    path = os.path.realpath(path)
     tmp = path + ".agent-checkup.tmp"
     with open(tmp, "wb") as fh:
         fh.write(data)
@@ -69,14 +72,35 @@ def _has_eol(line: bytes) -> bool:
     return line.endswith(b"\n") or line.endswith(b"\r")
 
 
+def _fenced(lines) -> set:
+    """Indexes of lines inside ``` or ~~~ code fences: marker text shown there as an example is the user's, not ours."""
+    out, fence = set(), None
+    for k, ln in enumerate(lines):
+        t = ln.strip()
+        if fence is None and (t.startswith(b"```") or t.startswith(b"~~~")):
+            fence = t[:3]
+            out.add(k)
+        elif fence is not None:
+            out.add(k)
+            if t.startswith(fence):
+                fence = None
+    return out
+
+
 def _find_block(lines, fix_id: str):
+    """(start, end) of our block, outside code fences. With a stray start marker earlier, the start nearest the end wins,
+    so the user's lines between a stray marker and our block stay."""
     s, e = _start(fix_id), _end(fix_id)
-    for i, ln in enumerate(lines):
-        if ln.strip() == s:
-            for j in range(i + 1, len(lines)):
-                if lines[j].strip() == e:
-                    return i, j
-            return None
+    fenced = _fenced(lines)
+    i = None
+    for k, ln in enumerate(lines):
+        if k in fenced:
+            continue
+        t = ln.strip()
+        if t == s:
+            i = k
+        elif t == e and i is not None:
+            return i, k
     return None
 
 
@@ -197,20 +221,23 @@ def list_blocks(project: str) -> list:
     out = []
     if data is None:
         return out
-    lines = [ln.strip() for ln in _split(data)]
+    raw = _split(data)
+    lines = [ln.strip() for ln in raw]
+    seen = set()
     for i, ln in enumerate(lines):
         m = START_RE.match(ln)
-        if not m:
+        if not m or m.group(1).decode() in seen:
             continue
         fid = m.group(1).decode()
-        for j in range(i + 1, len(lines)):
-            if lines[j] == _end(fid):
-                inner = [x.decode("utf-8", "replace") for x in lines[i + 1:j]]
-                meta = [x for x in inner if x.startswith("<!--")]
-                rule = [x for x in inner if not x.startswith("<!--")]
-                out.append({"id": fid, "rule": "\n".join(rule).strip(),
-                            "meta": meta[-1] if meta else ""})
-                break
+        found = _find_block(raw, fid)
+        if not found:
+            continue
+        a, b = found
+        seen.add(fid)
+        inner = [x.decode("utf-8", "replace") for x in lines[a + 1:b]]
+        meta = [x for x in inner if x.startswith("<!--")]
+        rule = [x for x in inner if not x.startswith("<!--")]
+        out.append({"id": fid, "rule": "\n".join(rule).strip(), "meta": meta[-1] if meta else ""})
     return out
 
 
@@ -223,6 +250,9 @@ def _import_lines(lines):
 def ensure_claude_import(project: str) -> bool:
     """Makes sure CLAUDE.md has the line @AGENTS.md. True only when this call added it."""
     path = claude_path(project)
+    if os.path.exists(path) and os.path.exists(agents_path(project)) and \
+            os.path.samefile(path, agents_path(project)):
+        return False   # CLAUDE.md is AGENTS.md (a symlink): the rules already load, an import would load them twice
     data = _read(path)
     if data is not None and _import_lines(_split(data)):
         return False
@@ -250,7 +280,8 @@ def _remove_import(project: str) -> bool:
     lines = _cut_lines(lines, k, k, blank_before=False)
     rest = b"".join(lines)
     if _state().get(project, {}).get("claude_created") and not rest.strip():
-        os.remove(path)
+        if not os.path.islink(path):
+            os.remove(path)
     else:
         _write(path, rest)
     return True
@@ -272,7 +303,8 @@ def undo_all(project: str) -> dict:
     data = _read(path)
     file_removed = False
     if rec.get("agents_created") and data is not None and data.strip() == HEADING.encode():
-        os.remove(path)
+        if not os.path.islink(path):
+            os.remove(path)
         file_removed = True
     if project in st:
         del st[project]

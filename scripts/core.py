@@ -96,10 +96,16 @@ SECRET = re.compile(
     r"|xox[abprs]-[A-Za-z0-9-]{10,}"
     r"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
     r"|AKIA[0-9A-Z]{16}"
+    r"|(?<![A-Za-z0-9])(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}"      # Stripe
+    r"|AIza[0-9A-Za-z_-]{30,}"                                           # Google API key
+    r"|hooks\.slack\.com/services/[A-Za-z0-9/_-]+"                      # Slack webhook
+    r"|(?<![A-Za-z0-9])(?:npm|hf|glpat|sk-ant|pypi)[-_][A-Za-z0-9_-]{16,}"  # npm, Hugging Face, GitLab, PyPI
+    r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"                                  # user:password@ in URLs
+    r"|(?<=\s-p)\S{3,}|(?<=--password[= ])\S+"                          # mysql -pX / --password X
     r"|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
     r"|(?i:bearer)\s+[A-Za-z0-9._~+/=-]{8,}"
-    r"|(?i:(?<![A-Za-z])" + _NAME + r")[\"']?\s*[=:]\s*(?:(?i:bearer|basic|token)\s+)?(?:\"(?:\\.|[^\"\\])*\"?|'(?:\\.|[^'\\])*'?|\S{6,}))"
+    r"|(?i:(?<![A-Za-z])" + _NAME + r")[\"']?\s*[=:]\s*(?:(?i:bearer|basic|token)\s+)?(?:\"(?:\\.|[^\"\\])*\"?|'(?:\\.|[^'\\])*'?|\S{3,}))"
 )
 
 
@@ -127,7 +133,7 @@ def failure_fact(tool: str, tool_input: dict, error: str, *, ts: str, session: s
     tin = tool_input or {}
     command = tin.get("command") or tin.get("file_path") or tin.get("pattern") or tin.get("url") or ""
     if not command and tin:
-        command = json.dumps(tin)[:300]
+        command = redact(json.dumps(tin))[:300]
     err = str(error or "")
     m = re.match(r"Exit code (\d+)", err)
     return {"ts": ts, "event": "PostToolUseFailure", "source": source, "session": session, "cwd": cwd,
@@ -138,7 +144,7 @@ def failure_fact(tool: str, tool_input: dict, error: str, *, ts: str, session: s
 
 def project_of(cwd: str) -> str:
     """The project a session belongs to: the nearest folder above cwd holding .git, else cwd itself."""
-    p = Path(cwd or ".").expanduser()
+    p = Path(os.path.realpath(os.path.expanduser(cwd or ".")))
     for q in [p, *p.parents]:
         if (q / ".git").exists():
             return str(q)

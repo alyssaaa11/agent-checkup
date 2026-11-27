@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import sys
+sys.dont_write_bytecode = True   # never write .pyc files into the plugin folder
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import core  # noqa: E402
@@ -32,13 +33,13 @@ def _import(name: str):
 
 
 def _project(arg) -> str:
-    return os.path.expanduser(arg) if arg else core.project_of(os.getcwd())
+    return core.project_of(arg if arg else os.getcwd())
 
 
 def _gather(project: str, use_history: bool):
     """(facts, sessions, history_state). Live hook facts, plus past transcripts when asked and available."""
     facts = [f for f in core.load_facts(project=project)]
-    sessions = core.sessions_in(facts)
+    ids = {f.get("session") for f in facts if f.get("session")}
     state = "not requested"
     if use_history:
         hist = _import("history")
@@ -60,8 +61,11 @@ def _gather(project: str, use_history: bool):
                     if tid and tid in seen:
                         continue
                     facts.append(f)
-                sessions = max(int(hsessions or 0), core.sessions_in(facts))
-    return facts, sessions, state
+                ids |= {f.get("session") for f in facts if f.get("session")}
+                if hasattr(hist, "session_ids"):
+                    ids |= set(hist.session_ids(project))
+                return facts, max(len(ids), int(hsessions or 0)), state
+    return facts, len(ids), state
 
 
 def propose(project: str, use_history: bool = False) -> dict:

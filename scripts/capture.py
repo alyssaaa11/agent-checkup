@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+sys.dont_write_bytecode = True   # never write .pyc files into the plugin folder
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import core  # noqa: E402
