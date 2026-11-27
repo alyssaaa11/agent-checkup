@@ -1,0 +1,8 @@
+{
+  "name": "agent-checkup",
+  "description": "Agent Checkup: AI agent monitoring that fixes what it finds",
+  "owner": {"name": "Agent Checkup"},
+  "plugins": [
+    {"name": "agent-checkup", "source": "./", "description": "AI agent monitoring that fixes what it finds (local only)"}
+  ]
+}

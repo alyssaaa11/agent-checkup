@@ -1,0 +1,8 @@
+{
+  "name": "agent-checkup",
+  "displayName": "Agent Checkup",
+  "version": "0.1.0",
+  "description": "AI agent monitoring that fixes what it finds: finds the mistakes your agents repeat, writes a rule for each into AGENTS.md, and checks that every fix kept its promised number. Fully local, no network calls.",
+  "license": "MIT",
+  "keywords": ["monitoring", "agents", "AGENTS.md", "failures", "checkup"]
+}

@@ -1,0 +1,117 @@
+"""Core: redaction, labels, patterns and the capture hook. Run: python3 -m unittest discover -s tests"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import core  # noqa: E402
+
+# Fake secrets are built from pieces, so this file holds no secret-shaped literal for scanners to flag.
+FAKE_SK = "sk" + "-" + "abcdefghijklmnop1234"
+FAKE_GH = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+FAKE_PW = "Ty7mQ" + "x9Lp2"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["AGENT_CHECKUP_DATA"] = self.tmp.name
+
+    def tearDown(self):
+        os.environ.pop("AGENT_CHECKUP_DATA", None)
+        self.tmp.cleanup()
+
+
+class RedactTests(unittest.TestCase):
+    def assertHidden(self, text, secret):
+        out = core.redact(text)
+        self.assertNotIn(secret, out, out)
+        self.assertIn("[redacted]", out)
+
+    def test_token_shapes(self):
+        self.assertHidden("key " + FAKE_SK + " end", FAKE_SK)
+        self.assertHidden("push with " + FAKE_GH, FAKE_GH)
+
+    def test_named_values_including_space_and_quotes(self):
+        self.assertHidden("API key: " + FAKE_PW, FAKE_PW)            # "API key" with a space is a key
+        self.assertHidden("api_key=" + FAKE_PW, FAKE_PW)
+        self.assertHidden('{"pass' + 'word": "ab\\"cd' + FAKE_PW + '"}', FAKE_PW)   # escaped quote inside the value
+        self.assertHidden("Authorization: Bearer " + FAKE_PW + "abc", FAKE_PW)
+        self.assertHidden('"Authorization": "Bearer ' + FAKE_PW + '"', FAKE_PW)
+
+    def test_plain_text_untouched(self):
+        for t in ["Exit code 1\nls: x: No such file or directory", "fatal: not a git repository", "task-fine-tune done",
+                  "the token budget is fine"]:
+            self.assertEqual(core.redact(t), t)
+
+
+class LabelTests(unittest.TestCase):
+    def test_traceback_labelled_by_final_exception(self):
+        tb = "Exit code 1\nTraceback (most recent call last):\n  File \"x.py\", line 1\nModuleNotFoundError: No module named 'PIL'"
+        self.assertEqual(core.error_line(tb), "ModuleNotFoundError: No module named 'PIL'")
+
+    def test_same_mistake_same_signature(self):
+        a = {"tool": "Bash", "command": "npm test", "error": "Exit code 1\nError: Cannot find module 'express' at /a/b/c.js:12"}
+        b = {"tool": "Bash", "command": "cd /x && npm test", "error": "Exit code 1\nError: Cannot find module 'react' at /d/e.js:9"}
+        self.assertEqual(core.signature(a), core.signature(b))
+        self.assertEqual(core.signature(a), "Bash|npm test|error: cannot find module <s> at <path>:<n>")
+
+
+class PatternTests(unittest.TestCase):
+    def f(self, session, err="Exit code 1\nError: Cannot find module 'x'", cmd="npm test", **kw):
+        return {"event": "PostToolUseFailure", "tool": "Bash", "command": cmd, "error": err, "exit_code": 1,
+                "session": session, "ts": "2026-11-27T10:00:00+00:00", "project": "/p", **kw}
+
+    def test_repeat_across_sessions_is_a_pattern_single_is_not(self):
+        facts = [self.f("s1"), self.f("s2"), self.f("s3", err="Exit code 2\nsomething else")]
+        ps = core.find_patterns(facts)
+        self.assertEqual(len(ps), 1)
+        self.assertEqual((ps[0]["id"], ps[0]["count"], ps[0]["sessions"]), ("P1", 2, 2))
+
+    def test_noise_is_not_a_mistake(self):
+        facts = [self.f(s, err="Exit code 1", cmd="grep foo bar.txt") for s in ("a", "b", "c")]
+        facts += [self.f(s, interrupt=True) for s in ("a", "b", "c")]
+        self.assertEqual(core.find_patterns(facts), [])
+
+
+class CaptureTests(Base):
+    def run_hook(self, payload, cwd):
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "capture.py")], input=json.dumps(payload),
+                           capture_output=True, text=True, cwd=cwd, env={**os.environ})
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")   # never talks to the agent
+
+    def test_failure_saved_redacted_with_project(self):
+        proj = Path(self.tmp.name) / "proj"
+        (proj / ".git").mkdir(parents=True)
+        (proj / "sub").mkdir()
+        self.run_hook({"hook_event_name": "PostToolUseFailure", "session_id": "s1", "cwd": str(proj / "sub"),
+                       "tool_name": "Bash", "tool_input": {"command": "curl -H 'Authorization: Bearer " + FAKE_PW + "' x"},
+                       "error": "Exit code 7\nfailed with api_key=" + FAKE_PW, "tool_use_id": "t1"}, cwd=str(proj))
+        facts = core.load_facts()
+        self.assertEqual(len(facts), 1)
+        f = facts[0]
+        self.assertEqual((f["tool"], f["exit_code"], f["project"], f["session"]), ("Bash", 7, str(proj), "s1"))
+        raw = "".join(p.read_text() for p in core.facts_dir().glob("*.jsonl"))
+        self.assertNotIn(FAKE_PW, raw)
+
+    def test_compaction_summary_not_kept_and_bad_input_ignored(self):
+        self.run_hook({"hook_event_name": "PostCompact", "session_id": "s1", "cwd": self.tmp.name, "trigger": "auto",
+                       "compact_summary": "private plans " + FAKE_PW}, cwd=self.tmp.name)
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "capture.py")], input="not json",
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+        facts = core.load_facts()
+        self.assertEqual([f["event"] for f in facts], ["PostCompact"])
+        self.assertNotIn("summary", facts[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
