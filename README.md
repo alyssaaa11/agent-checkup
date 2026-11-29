@@ -5,8 +5,6 @@
 A Claude Code plugin. It notices the mistakes your agent keeps repeating, writes a rule for each one into your
 `AGENTS.md` (only when you say yes), and then checks whether the rule really helped.
 
-> GIF goes here (placeholder: 30-second demo of checkup, fix, and a "hit" result).
-
 ## What it does
 
 1. **Watch.** Small hooks save each failed tool call, compaction and session end on your machine. Secrets are
@@ -63,10 +61,12 @@ suite checks this: no networking imports, and every script is run with sockets b
 /usr/bin/python3 -m unittest discover -s tests
 ```
 
-## Coming later
+## Status
 
-- **Team plan:** price not set yet (placeholder).
-- **Sign up for updates:** form coming (placeholder).
+Version 0.1 is an early release. Finding repeated mistakes and writing rules works today. Checking whether a fix
+kept its promise needs about a week of your own sessions after the fix, so the first grades show up after that.
+We are still measuring how often its fixes hit on real projects, and will publish those numbers when we have them.
+Bug reports and ideas are welcome in GitHub issues.
 
 ## License
 

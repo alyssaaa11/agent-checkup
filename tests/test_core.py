@@ -173,6 +173,13 @@ class ReviewerRedactTests(unittest.TestCase):
         self.assertNotIn("hunter22", core.redact("mysql -u bob -p" + "hunter22"))
         self.assertNotIn("abc", core.redact("PASSWORD=" + "abc"))
 
+    def test_one_and_two_character_values_are_redacted(self):
+        for t, v in [("PASSWORD=" + "x", "=x"), ("pwd: " + "ab", ": ab"), ('{"token": "' + "q" + '"}', '"q"'),
+                     ("api_key=" + "7", "=7")]:
+            out = core.redact(t)
+            self.assertIn("[redacted]", out, out)
+            self.assertNotIn(v, out, out)
+
     def test_secret_on_the_cut_line_is_not_kept(self):
         f = core.failure_fact("mcp__x", {"q": "z" * 283 + " " + "sk" + "-" + "abcdefghijklmnop1234"}, "Exit code 1",
                               ts="t", session="s", cwd="/")
