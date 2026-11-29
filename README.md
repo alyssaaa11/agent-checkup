@@ -26,10 +26,10 @@ Try it locally:
 claude --plugin-dir ./agent-checkup
 ```
 
-From a marketplace (owner not decided yet, so `<owner>` is a placeholder):
+From GitHub:
 
 ```
-/plugin marketplace add <owner>/agent-checkup
+/plugin marketplace add alyssaaa11/agent-checkup
 /plugin install agent-checkup@agent-checkup
 ```
 
