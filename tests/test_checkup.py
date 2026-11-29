@@ -99,10 +99,21 @@ class ReportTests(Base):
     def test_json_shape(self):
         self.add_failure("a", "Exit code 1\nboom")
         out = json.loads(self.run_main("--json"))
-        self.assertEqual(set(out), {"project", "days", "history", "failures", "sessions", "per100", "top_causes",
-                                    "patterns", "predictions", "receipts"})
+        self.assertEqual(set(out), {"project", "days", "history", "failures", "sessions", "per100", "blocked",
+                                    "top_causes", "patterns", "predictions", "receipts"})
         self.assertEqual(out["failures"], 1)
         self.assertEqual(set(out["top_causes"][0]), {"signature", "label", "count", "sessions", "example"})
+
+    def test_blocked_by_user_or_setup_not_counted(self):
+        self.add_failure("a", "<tool_use_error>Blast Radius held this command and did not run it: the user pressed Cancel.")
+        self.add_failure("a", "PreToolUse:Bash hook error: [uv run x.py]: SECURITY: Blocked: zero-access pattern")
+        self.add_failure("a", '{"error":"Workflow is not available in MCP. Enable MCP access from the workflow card"}')
+        self.add_failure("a", "Exit code 1\nboom")
+        out = json.loads(self.run_main("--json"))
+        self.assertEqual(out["failures"], 1)
+        self.assertEqual(out["blocked"], {"you cancelled or did not answer": 1, "blocked by your hook": 1,
+                                          "not switched on in your setup": 1})
+        self.assertIn("Not counted (blocked by you or your setup", self.run_main())
 
     def test_other_project_excluded_unless_all(self):
         self.add_failure("a", "Exit code 1\nboom")

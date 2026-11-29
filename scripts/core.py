@@ -201,6 +201,29 @@ NOISE_RULES = [
                                          r"the user doesn't want to proceed", f.get("error", ""), re.I)),
 ]
 
+# Blocked by the user or their setup: the agent asked, and a hook, the user or a switched-off setting said no. These
+# are not agent mistakes (user labels, 2026-11-29: all 29 "noise" in the first sample were these), so they are left out
+# of failures and patterns and reported on their own line instead.
+BLOCKED_KINDS = [
+    ("you cancelled or did not answer", re.compile(
+        r"held this command and did not run it|user pressed cancel|no answer within \d+ ?min", re.I)),
+    ("blocked by your hook", re.compile(r"\bPreToolUse(?::\w+)? hook error\b|\bhook (?:error|blocked)\b.*\bblock", re.I)),
+    ("not switched on in your setup", re.compile(r"not available in MCP|enable MCP access", re.I)),
+]
+NOISE_RULES += [(reason, (lambda rx: lambda f: rx.search(f.get("error", "") or ""))(rx)) for reason, rx in BLOCKED_KINDS]
+BLOCKED_REASONS = {reason for reason, _ in BLOCKED_KINDS}
+
+
+def blocked_counts(facts: list[dict]) -> dict:
+    """{reason: count} of failures that were blocked by the user or their setup rather than an agent mistake."""
+    out: dict = {}
+    for f in facts:
+        if f.get("event") == "PostToolUseFailure":
+            r = noise_reason(f)
+            if r in BLOCKED_REASONS:
+                out[r] = out.get(r, 0) + 1
+    return out
+
 
 def noise_reason(fact: dict) -> str | None:
     for reason, rule in NOISE_RULES:

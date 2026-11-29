@@ -293,3 +293,9 @@ class LabelTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LabelErrorLineTests(unittest.TestCase):
+    def test_label_sheet_shows_the_error_not_exit_code(self):
+        import label_sample
+        self.assertEqual(label_sample.first_line("Exit code 1\n## notes\n(eval):1: ===== not found"), "(eval):1: ===== not found")

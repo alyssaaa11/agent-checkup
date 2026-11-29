@@ -33,7 +33,7 @@ def gather(project: str | None, use_history: bool, days: int = DAYS):
         seen = {f.get("tool_use_id") for f in live if f.get("tool_use_id")}
         facts += [f for f in hfacts if f.get("tool_use_id") not in seen]
         ids |= history.session_ids(project, since)
-    return core.real_failures(facts), len(ids)
+    return core.real_failures(facts), len(ids), core.blocked_counts(facts)
 
 
 def label(sig: str) -> str:
@@ -71,7 +71,7 @@ def prediction_view(r: dict) -> dict:
 
 
 def build(project: str | None, use_history: bool = False) -> dict:
-    fails, sessions = gather(project, use_history)
+    fails, sessions, blocked = gather(project, use_history)
     preds = []
     if predict is not None:
         try:
@@ -80,7 +80,7 @@ def build(project: str | None, use_history: bool = False) -> dict:
             preds = []
     preds = [p for p in preds if p["status"] != "removed"]
     return {"project": project, "days": DAYS, "history": use_history, "failures": len(fails), "sessions": sessions,
-            "per100": core.per100(len(fails), sessions) if sessions else 0.0,
+            "per100": core.per100(len(fails), sessions) if sessions else 0.0, "blocked": blocked,
             "top_causes": top_causes(fails), "patterns": core.find_patterns(fails),
             "predictions": preds, "receipts": [receipt(p) for p in preds if p["status"] == "hit" and p["final"]]}
 
@@ -114,6 +114,9 @@ def render(r: dict) -> str:
     else:
         L.append(f"In the last {r['days']} days: {r['failures']} failures in {r['sessions']} sessions "
                  f"({r['per100']} per 100 sessions)")
+    if r.get("blocked"):
+        parts = ", ".join(f"{n} {why}" for why, n in sorted(r["blocked"].items(), key=lambda x: -x[1]))
+        L.append(f"Not counted (blocked by you or your setup, not agent mistakes): {sum(r['blocked'].values())} ({parts})")
     if r["top_causes"]:
         L += ["", "Top causes:"]
         for i, c in enumerate(r["top_causes"], 1):

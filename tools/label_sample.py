@@ -28,10 +28,9 @@ LABELS = ("real", "noise", "unsure")
 
 
 def first_line(text: str, n: int = 200) -> str:
-    for ln in (text or "").splitlines():
-        if ln.strip():
-            return core.cut(core.redact(ln.strip()), n)
-    return ""
+    """The line that names the error (not a bare "Exit code 1"), so a labeller can judge it."""
+    line = core.error_line(text or "")
+    return core.cut(core.redact(line), n) if line else ""
 
 
 def one_line(text: str, n: int = 240) -> str:
