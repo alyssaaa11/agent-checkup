@@ -118,6 +118,15 @@ def cut(text: str, n: int) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
+def cut_ends(text: str, n: int) -> str:
+    """Like cut, but keeps the start and the end: a long Python crash names its error on the last line."""
+    text = text or ""
+    if len(text) <= n:
+        return text
+    head = n // 3
+    return text[:head] + "\n…\n" + text[-(n - head - 3):]
+
+
 # ---------------------------------------------------------------- facts (one JSON line per event)
 
 def append_fact(fact: dict) -> None:
@@ -138,7 +147,7 @@ def failure_fact(tool: str, tool_input: dict, error: str, *, ts: str, session: s
     m = re.match(r"Exit code (\d+)", err)
     return {"ts": ts, "event": "PostToolUseFailure", "source": source, "session": session, "cwd": cwd,
             "project": project_of(cwd), "tool": tool, "tool_use_id": tool_use_id,
-            "command": cut(redact(str(command)), 400), "error": cut(redact(err), 900),
+            "command": cut(redact(str(command)), 400), "error": cut_ends(redact(err), 900),
             "exit_code": int(m.group(1)) if m else None, "interrupt": bool(interrupt)}
 
 

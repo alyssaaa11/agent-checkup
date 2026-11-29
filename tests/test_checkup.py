@@ -234,3 +234,22 @@ class EarlyHitTests(PredictionTests):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LongTracebackTests(unittest.TestCase):
+    """A long Python crash used to be cut to its first 900 characters, losing the last line that names the error, so
+    unrelated crashes all grouped as 'traceback (most recent call last):' (label round 2, N5)."""
+
+    def crash(self, final: str) -> dict:
+        frames = "".join(f'  File "/x/mod{i}.py", line {i}, in f{i}\n    do_something_long(argument_{i})\n' for i in range(40))
+        return core.failure_fact("Bash", {"command": "python3 run.py"}, f"Exit code 1\nTraceback (most recent call last):\n{frames}{final}",
+                                 ts="2026-11-29T10:00:00+01:00", session="s1", cwd="/tmp")
+
+    def test_long_traceback_keeps_its_final_error_line(self):
+        f = self.crash("TimeoutError: timed out")
+        self.assertLessEqual(len(f["error"]), 900)
+        self.assertEqual(core.error_line(f["error"]), "TimeoutError: timed out")
+
+    def test_different_long_crashes_get_different_signatures(self):
+        a, b = self.crash("TimeoutError: timed out"), self.crash("KeyError: 'yaw'")
+        self.assertNotEqual(core.signature(a), core.signature(b))
