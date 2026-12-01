@@ -1,8 +1,15 @@
 {
   "name": "agent-checkup",
   "description": "Agent Checkup: AI agent monitoring that fixes what it finds",
-  "owner": {"name": "Agent Checkup"},
+  "owner": {
+    "name": "hivey",
+    "url": "https://hivey.dev"
+  },
   "plugins": [
-    {"name": "agent-checkup", "source": "./", "description": "Every rule you give your AI agents gets a grade (local only)"}
+    {
+      "name": "agent-checkup",
+      "source": "./",
+      "description": "Every rule you give your AI agents gets a grade (local only)"
+    }
   ]
 }
