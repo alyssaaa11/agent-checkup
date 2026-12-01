@@ -68,6 +68,17 @@ kept its promise needs about a week of your own sessions after the fix, so the f
 We are still measuring how often its fixes hit on real projects, and will publish those numbers when we have them.
 Bug reports and ideas are welcome in GitHub issues.
 
+## Team plan (early access)
+
+Planned for teams: **$19 per developer per month**. It adds:
+
+- shared rules across the team, so a fix that worked for one developer's agent is offered to everyone's;
+- a weekly report of which fixes worked, across all the team's projects.
+
+It isn't built yet and no payment is taken. If your team would use it,
+[ask for early access](https://github.com/alyssaaa11/agent-checkup/issues/new?template=team-plan.yml): team size and
+which agents you use, nothing else. The plugin itself stays free and local.
+
 ## License
 
 MIT. See `LICENSE`.

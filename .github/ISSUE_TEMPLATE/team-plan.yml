@@ -1,0 +1,38 @@
+name: Team plan early access
+description: Ask for early access to the Agent Checkup team plan ($19 per developer per month, not built yet).
+title: "Team plan: early access"
+labels: ["team-plan"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for asking. Nothing is charged: this tells us whether to build the team plan.
+        This issue is public, so please don't post emails, keys or private project details. We'll reply here.
+  - type: dropdown
+    id: team-size
+    attributes:
+      label: Team size
+      description: How many developers would use it?
+      options:
+        - "1"
+        - "2-4"
+        - "5-20"
+        - "21-50"
+        - "More than 50"
+    validations:
+      required: true
+  - type: checkboxes
+    id: agents
+    attributes:
+      label: Which coding agents does your team use?
+      options:
+        - label: Claude Code
+        - label: Cursor
+        - label: Codex
+        - label: GitHub Copilot
+        - label: Other (write it below)
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else (optional)
+      description: For example, the mistake your agents repeat most.
