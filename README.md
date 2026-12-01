@@ -1,9 +1,14 @@
 # Agent Checkup
 
-**AI agent monitoring that fixes what it finds.**
+**Every rule you give your AI agents gets a grade.**
 
-A Claude Code plugin. It notices the mistakes your agent keeps repeating, writes a rule for each one into your
-`AGENTS.md` (only when you say yes), and then checks whether the rule really helped.
+You add a rule to CLAUDE.md and hope. Agent Checkup turns each rule into a bet: before the rule goes live it writes
+down how much the mistake should drop, then checks your real sessions and marks it **worked** or **didn't work**. It
+counts only sessions where the agent had a chance to make that mistake, and calls a fix "worked" only when the drop
+is too big to be luck. Rules that didn't work get removed instead of piling up.
+
+A Claude Code plugin, fully local: it notices the mistakes your agent keeps repeating, writes a rule for each one
+into your `AGENTS.md` (only when you say yes), and grades it.
 
 ## What it does
 
