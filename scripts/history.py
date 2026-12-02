@@ -3,7 +3,7 @@
 
 Streams each file line by line, skips lines it cannot read, and stores only redacted facts (core.failure_fact).
 Cache: data_dir()/history.json = {scanned_at, facts, sessions: {project: [ids]}, session_last: {id: ts},
-        session_info: {id: {project, first, last, uses: ["tool|head", ...], tokens}}}.
+        session_info: {id: {project, cwd, first, last, uses: ["tool|head", ...], tokens}}}.
 `uses` (what the agent did, failed or not) tells whether a session had a chance to make a mistake; `tokens`
 is the session's input + output + cache tokens, for the side-effect check.
 """
@@ -137,7 +137,9 @@ def _scan_full(projects_root: Path, info: dict | None = None):
             proj = core.project_of(cwd or "")
             by_project.setdefault(proj, set()).add(sid)
             last[sid] = max(last.get(sid, ""), ts)
-            info.setdefault(sid, {"first": "", "uses": set(), "tokens": 0, "msg_ids": set()})["project"] = proj
+            si = info.setdefault(sid, {"first": "", "uses": set(), "tokens": 0, "msg_ids": set()})
+            si["project"] = proj
+            si["cwd"] = cwd or ""
     return facts, by_project, last
 
 
@@ -169,7 +171,7 @@ def _cache(projects_root: Path | None = None, refresh: bool = False) -> dict:
     facts, by_project, last = _scan_full(projects_root or default_root(), info)
     c = {"scanned_at": core.iso(), "facts": facts, "sessions": {p: sorted(s) for p, s in by_project.items()},
          "session_last": last,
-         "session_info": {sid: {"project": i.get("project"), "first": i.get("first", ""), "last": last.get(sid, ""),
+         "session_info": {sid: {"project": i.get("project"), "cwd": i.get("cwd", ""), "first": i.get("first", ""), "last": last.get(sid, ""),
                                 "uses": sorted(i.get("uses", ())), "tokens": i.get("tokens", 0)}
                           for sid, i in info.items() if i.get("project")}}
     core.write_json(path, c)
@@ -184,9 +186,9 @@ def session_ids(project: str | None = None, since: dt.datetime | None = None) ->
 
 
 def session_table(project: str | None = None, refresh: bool = False) -> dict:
-    """{session id: {project, first, last, uses, tokens}} from past transcripts (the cache, rebuilt after 1 h)."""
+    """{session id: {project, cwd, first, last, uses, tokens}} from past transcripts (the cache, rebuilt after 1 h)."""
     c = _cache(refresh=refresh)
-    if "session_info" not in c:      # a cache from before this field existed
+    if "session_info" not in c or any("cwd" not in i for i in c["session_info"].values()):   # an older cache
         c = _cache(refresh=True)
     return {sid: i for sid, i in c.get("session_info", {}).items() if not project or i.get("project") == project}
 

@@ -169,7 +169,13 @@ def main(argv=None) -> int:
     ap.add_argument("--all", action="store_true", help="all projects, not just this one")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--project", help="project folder (default: the one you are in)")
+    ap.add_argument("--agents", action="store_true", help="one line per agent: this week vs last, alerts, best fix")
     a = ap.parse_args(core.take_data_arg(sys.argv[1:] if argv is None else argv))
+    if a.agents:
+        import agents
+        r = agents.build(a.history)
+        print(json.dumps(r, indent=2, ensure_ascii=False) if a.json else agents.render(r))
+        return 0
     project = None if a.all else core.project_of(a.project or os.getcwd())
     r = build(project, a.history)
     print(json.dumps(r, indent=2, ensure_ascii=False) if a.json else render(r))

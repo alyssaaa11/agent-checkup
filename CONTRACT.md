@@ -87,3 +87,16 @@ The report has these parts:
 5. Fix receipt: for each hit, a short text card, e.g. "fix X: predicted −80%, measured −85%", plus an install line placeholder.
 
 `--history` adds past transcripts (history.py) so it works on day 1.
+
+## agents.py (checkup.py --agents)
+- One entry per agent. An agent = the nearest folder above a session's cwd holding CLAUDE.md, AGENTS.md or .claude/,
+  looking no higher than `core.project_of(cwd)`; else the project. Temp folders are left out.
+- Per agent: this week vs last week (failures, sessions, per 100), trend better/same/worse/new/idle/few, new mistakes
+  (seen this week in 2+ sessions, never in the 3 weeks before), best fix (biggest repeated mistake without a rule), and
+  rule grades from `predict.check`. Last week under 3 sessions: compared with the 3 weeks before instead.
+- Wiki folders (`*-wiki`) and dated run folders (`2026-11-29-…`) belong to the agent above them.
+- Teams: an agent's nearest parent folder with its own marker that is a hivey team (`.swarm/`) or sits inside the
+  repo (not the repo root). Shown when 2+ agents (the team folder itself counts as "lead") had sessions; team totals
+  and trend, members listed under it, in `teams`.
+- Folders with fewer than 3 sessions in 2 weeks and no alert are only counted in `small`.
+- `history.json` session_info carries each session's `cwd`, so past sessions split by agent too.
