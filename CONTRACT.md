@@ -1,4 +1,4 @@
-# Agent Checkup v0.1: how the pieces fit (builders read this first)
+# Agent Checkup v0.3: how the pieces fit (builders read this first)
 
 Plan: ~/agents/ceo/reports/2026-11-26-plugin-build-plan.md (§2, §4–§7). Product line: "AI agent monitoring that fixes what it finds".
 
@@ -22,6 +22,7 @@ Plan: ~/agents/ceo/reports/2026-11-26-plugin-build-plan.md (§2, §4–§7). Pro
 | scripts/checkup.py, skills/checkup/SKILL.md | checkup builder | the report |
 | scripts/agents_md.py, scripts/fix.py, skills/fix/SKILL.md | fix builder | AGENTS.md writer, propose/apply/remove fixes |
 | scripts/predict.py | prediction builder | save and check predictions |
+| scripts/checks.py, scripts/guard.py | v0.3 | checks: test a pattern on the past, the PreToolUse hook that stops a known bad call once |
 | README.md, LICENSE, tests/test_cycle.py, tests/test_no_network.py | tests/README builder | full cycle, no network, docs |
 
 ## Facts (core.py)
@@ -76,6 +77,27 @@ Other events are `PostCompact` and `SessionEnd`: `{ts, event, session, cwd, proj
 - `fix.py remove FIX_ID [--project P]` takes out the block and marks the prediction removed.
 - `fix.py undo-all [--project P]` removes every agent-checkup block, plus the `@AGENTS.md` line if the plugin added it.
 - fix_id = `fx-` + the first 8 hex characters of sha256(project + signature).
+
+## checks.py / guard.py (v0.3: checks before rules)
+- A fix is a **check** when the mistake shows in the call itself, else a **rule** (AGENTS.md). Rules are read on every
+  turn, so `fix.RULE_CAP` = 12 per project; checks are not capped (they cost nothing until they fire).
+- Storage: `data_dir()/checks.json` = `{"checks": [{fix_id, project, tool, pattern, hint, signature, created}]}`.
+  The fix_id is the same as a rule's would be, so one mistake has at most one fix of either kind.
+- `guard.py` is the PreToolUse hook (timeout 5 s). For a call whose project and tool match a check and whose input
+  (`core.input_command`, first 4000 chars) matches the pattern: the first time in a session it denies with
+  `[agent-checkup check <fix_id>] <hint> …`; the same call (same session, check and input, within 24 h) sent again is
+  allowed. Both write a `CheckFired` fact `{ts, event, fix_id, session, cwd, project, tool, tool_use_id, command,
+  repeat, signature}`. Any error inside the hook lets the call run. State: `data_dir()/check_state.json`.
+- A transcript result carrying the mark is noise `core.CAUGHT_BY_CHECK`, never a real failure.
+- `checks.evaluate` / `fix.py test-check --signature S --pattern P [--history]`: share of this signature's recorded
+  failures the pattern catches (needs >= 90%), and past calls of the same tool (`history.uses_of`) it would have
+  stopped although they worked (wrong stops <= 10% of its stops). A call whose output shows the signature's error line
+  counts as failed even if the tool reported success (zsh). `apply --kind check` refuses a pattern that fails this.
+- `fix.py apply --kind check --signature S --pattern P --hint H` adds the check and saves a prediction with
+  `kind: "check"`. Nothing is written to AGENTS.md or CLAUDE.md. `remove` and `undo-all` handle checks too.
+- Grading (predict.py): as for rules (chance sessions, Fisher test, comparison mistakes), where a fire also counts as a
+  chance. Extra fields: `stops`, `repeats`, `wrong_stops` (repeats that ran and did not fail). Wrong stops above
+  20% of stops make a hit `unclear`. `retire` when a check never fired in 30+ chance sessions.
 
 ## checkup.py
 `checkup.py [--history] [--all] [--json] [--project P]`. The default project is `core.project_of(os.getcwd())`.

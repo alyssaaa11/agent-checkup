@@ -1,6 +1,9 @@
 {
-  "description": "Agent Checkup: save tool failures, compactions and session ends locally (secrets redacted, no network)",
+  "description": "Agent Checkup: stop a call that matches one of your approved checks (once, with a hint), and save tool failures, compactions and session ends locally (secrets redacted, no network)",
   "hooks": {
+    "PreToolUse": [
+      {"hooks": [{"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/guard.py\"", "timeout": 5}]}
+    ],
     "PostToolUseFailure": [
       {"hooks": [{"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/capture.py\"", "timeout": 10}]}
     ],

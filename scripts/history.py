@@ -193,6 +193,61 @@ def session_table(project: str | None = None, refresh: bool = False) -> dict:
     return {sid: i for sid, i in c.get("session_info", {}).items() if not project or i.get("project") == project}
 
 
+def _loose(s: str) -> str:
+    """Runs of the same symbol count as one ("====" and "===" are the same separator)."""
+    import re
+    return re.sub(r"([=\-*#_~.])\1+", r"\1", s or "")
+
+
+def uses_of(project: str, tool: str, limit: int = 20000, error: str = "") -> list:
+    """[(input text, failed)] for every past call of `tool` in the project's transcripts. Read on demand (only when a
+    check is tested), kept in memory, never stored. With `error` (a signature's normalized error line), a call whose
+    output shows that error counts as failed even when the tool did not report an error (zsh prints
+    "(eval):1: ==== not found" and the chain goes on)."""
+    sids = set(session_table(project))
+    want = _loose(error) if error else ""
+    out: list = []
+    root = default_root()
+    if not sids or not root.is_dir():
+        return out
+    for path in sorted(root.rglob("*.jsonl")):
+        if path.stem not in sids and not any(p.name in sids for p in path.parents):
+            continue
+        calls: dict = {}
+        failed: set = set()
+        try:
+            fh = open(path, "r", errors="replace")
+        except OSError:
+            continue
+        with fh:
+            for line in fh:
+                if tool not in line and "tool_result" not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                msg = d.get("message") if isinstance(d, dict) else None
+                content = msg.get("content") if isinstance(msg, dict) else None
+                if not isinstance(content, list):
+                    continue
+                for b in content:
+                    if not isinstance(b, dict):
+                        continue
+                    if b.get("type") == "tool_use" and b.get("name") == tool and b.get("id"):
+                        calls[b["id"]] = core.input_command(b.get("input") if isinstance(b.get("input"), dict) else {})
+                    elif b.get("type") == "tool_result" and b.get("is_error") is True:
+                        failed.add(b.get("tool_use_id"))
+                    elif want and b.get("type") == "tool_result":
+                        text = _result_text(b.get("content"))
+                        if any(_loose(core.normalize(l)) == want for l in text.splitlines()[:400] if l.strip()):
+                            failed.add(b.get("tool_use_id"))
+        out += [(c, i in failed) for i, c in calls.items()]
+        if len(out) >= limit:
+            break
+    return out[:limit]
+
+
 def all_facts(project: str | None = None) -> list:
     c = _cache()
     return [f for f in c.get("facts", []) if not project or f.get("project") == project]

@@ -12,7 +12,7 @@ import os
 import re
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 # ---------------------------------------------------------------- where data lives
@@ -220,6 +220,9 @@ BLOCKED_KINDS = [
     ("not switched on in your setup", re.compile(r"not available in MCP|enable MCP access", re.I)),
 ]
 NOISE_RULES += [(reason, (lambda rx: lambda f: rx.search(f.get("error", "") or ""))(rx)) for reason, rx in BLOCKED_KINDS]
+# A call one of our own checks stopped is a mistake caught in time, not a failure: it is counted as the check firing.
+CAUGHT_BY_CHECK = "caught by an Agent Checkup check"
+NOISE_RULES.insert(0, (CAUGHT_BY_CHECK, lambda f: re.search(r"\[agent-checkup check fx-[0-9a-f]{8}\]", f.get("error", "") or "")))
 BLOCKED_REASONS = {reason for reason, _ in BLOCKED_KINDS}
 
 

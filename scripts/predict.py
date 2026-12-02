@@ -37,11 +37,19 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import core  # noqa: E402
 
 try:
+    from checks import MARK_RE as CHECK_MARK
+except Exception:  # pragma: no cover
+    import re as _re
+    CHECK_MARK = _re.compile(r"\[agent-checkup check (fx-[0-9a-f]{8})\]")
+
+try:
     import history  # past transcripts: who had a chance to make the mistake
 except Exception:  # pragma: no cover - the plugin still works on live facts alone
     history = None
 
 MIN_CHANCES = 3
+WRONG_STOPS = 0.2      # a check whose stops were not needed more than 1 time in 5 is unclear
+RETIRE_CHANCES = 30    # a check that never fired in this many sessions that did the thing can go
 ALPHA = 0.05
 BEFORE_DAYS = 30
 SIDE_EFFECT = 1.2      # 20% worse
@@ -81,40 +89,67 @@ def _sessions(project: str) -> dict:
         sid = f.get("session")
         if not sid:
             continue
+        fired = _fired(f)
         tid = f.get("tool_use_id")
-        if tid and tid in seen:
+        key = (tid, "fire" if fired else f.get("event"))   # a repeat that ran and then failed is both
+        if tid and key in seen:
             continue
         if tid:
-            seen.add(tid)
+            seen.add(key)
         s = table.setdefault(sid, {"first": "", "uses": set(), "tokens": 0, "fails": [], "transcript": False})
+        s.setdefault("fires", [])
+        s.setdefault("failed_tids", set())
         ts = f.get("ts") or ""
         if ts and (not s["first"] or ts < s["first"]):
             s["first"] = ts
-        if f.get("event") == "PostToolUseFailure":
+        if fired:
             s["uses"].add(core.use_key(f.get("tool"), f.get("command", "")))
+            s["fires"].append((fired, bool(f.get("repeat")), tid))
+        elif f.get("event") == "PostToolUseFailure":
+            s["uses"].add(core.use_key(f.get("tool"), f.get("command", "")))
+            if tid:
+                s["failed_tids"].add(tid)
             if not core.noise_reason(f):
                 s["fails"].append(f)
     return table
 
 
-def window(table: dict, sigs, start, end) -> dict:
-    """Counts for sessions that started in [start, end)."""
+def _fired(f: dict):
+    """The check id a fact shows firing: a live CheckFired fact, or a transcript result carrying the check's mark."""
+    if f.get("event") == "CheckFired":
+        return f.get("fix_id")
+    if f.get("event") == "PostToolUseFailure":
+        m = CHECK_MARK.search(f.get("error") or "")
+        return m.group(1) if m else None
+    return None
+
+
+def window(table: dict, sigs, start, end, check_id: str | None = None) -> dict:
+    """Counts for sessions that started in [start, end). With check_id, also how often that check fired:
+    stops (calls it stopped), repeats (stopped calls the agent sent again, which then ran) and wrong (repeats that
+    then worked, so the stop was not needed)."""
     sigs = set(sigs)
     keys = {core.sig_use_key(s) for s in sigs}
     chance = mistake = 0
+    stops = repeats = wrong = 0
     others, tokens = [], []
     for s in table.values():
         t = core.parse_ts(s["first"])
         if t is None or (start and t < start) or (end and t >= end):
             continue
         had = any(core.signature(f) in sigs for f in s["fails"])
-        if had or (s["uses"] & keys):
+        mine = [x for x in s.get("fires", []) if check_id and x[0] == check_id]
+        stops += sum(1 for x in mine if not x[1])
+        repeats += sum(1 for x in mine if x[1])
+        wrong += sum(1 for x in mine if x[1] and x[2] and x[2] not in s.get("failed_tids", ()))
+        if had or mine or (s["uses"] & keys):
             chance += 1
             mistake += int(had)
         others.append(sum(1 for f in s["fails"] if core.signature(f) not in sigs))
         if s["transcript"]:
             tokens.append(s["tokens"])
-    return {"chances": chance, "mistakes": mistake, "sessions": len(others),
+    return {"chances": chance, "mistakes": mistake, "sessions": len(others), "stops": stops, "repeats": repeats,
+            "wrong": wrong,
             "other_failures": round(statistics.mean(others), 2) if others else None,
             "tokens": int(statistics.median(tokens)) if len(tokens) else None, "token_sessions": len(tokens)}
 
@@ -160,13 +195,13 @@ def save(project, fix_id, title, signatures, rule, before_count, before_sessions
     recs = [r for r in recs if not (r.get("fix_id") == fix_id and r.get("status") != "removed")]
     rid = "pr-" + fix_id + (f"-{len(removed_before) + 1}" if removed_before else "")
     rec = {"id": rid, "kind": kind, "project": project, "fix_id": fix_id, "title": title,
-           "signatures": list(signatures), "rule": rule if kind == "fix" else "",
+           "signatures": list(signatures), "rule": rule if kind in ("fix", "check") else "",
            "created": core.iso(t), "deadline": core.iso(t + dt.timedelta(days=days)),
            "before_rate": before_rate, "before_count": k1, "before_sessions": n1,
            "before_other_failures": b["other_failures"], "before_tokens": b["tokens"],
            "before_all_sessions": b["sessions"], "before_token_sessions": b["token_sessions"],
-           "expected_rate": expected_rate if kind == "fix" else None,
-           "status": "pending" if kind == "fix" else "control", "checked": None, "after_rate": None,
+           "expected_rate": expected_rate if kind != "control" else None,
+           "status": "control" if kind == "control" else "pending", "checked": None, "after_rate": None,
            "after_count": 0, "after_sessions": 0, "p": None, "note": ""}
     recs.append(rec)
     _store(recs)
@@ -199,7 +234,8 @@ def _side_effects(rec: dict, a: dict) -> list:
 def _measure(rec: dict, table: dict, now: dt.datetime, min_chances: int) -> dict:
     created = core.parse_ts(rec.get("created", ""))
     deadline = core.parse_ts(rec.get("deadline", ""))
-    a = window(table, rec.get("signatures") or [], created, now) if created else window({}, [], None, None)
+    cid = rec.get("fix_id") if rec.get("kind") == "check" else None
+    a = window(table, rec.get("signatures") or [], created, now, cid) if created else window({}, [], None, None)
     k2, n2 = a["mistakes"], a["chances"]
     passed = bool(deadline and now >= deadline)
     rec.update(checked=core.iso(now), after_rate=core.per100(k2, n2) if n2 else None, after_count=k2,
@@ -211,6 +247,14 @@ def _measure(rec: dict, table: dict, now: dt.datetime, min_chances: int) -> dict
     status, note, p = decide(rec.get("before_count") or 0, rec.get("before_sessions") or 0, k2, n2,
                              rec.get("expected_rate") or 0, passed, min_chances)
     rec.update(status=status, note=note, p=round(p, 4), side_effects=_side_effects(rec, a) if status == "hit" else [])
+    if cid:
+        rec.update(stops=a["stops"], repeats=a["repeats"], wrong_stops=a["wrong"],
+                   retire=a["stops"] == 0 and n2 >= RETIRE_CHANCES)
+        if a["stops"] and a["wrong"] / a["stops"] > WRONG_STOPS:
+            rec["side_effects"] = rec.get("side_effects", []) + [
+                f"it stopped {a['wrong']} of {a['stops']} calls that then worked when sent again"]
+            if status == "pending":   # a hit with this side effect becomes unclear in _judge_against_controls
+                rec["note"] = (rec["note"] + "; " if rec["note"] else "") + rec["side_effects"][-1]
     return a
 
 
@@ -260,6 +304,8 @@ def check(project: str | None = None, now: dt.datetime | None = None, min_sessio
                     r["note"] = ("early result: checked again until " + (r.get("deadline") or "")[:10]
                                  + "; " + r["note"])
                 r["final"] = r["status"] == "missed" or (r["status"] == "hit" and passed)
+                if r.get("retire"):
+                    r["note"] = f"never fired in {r.get('after_sessions')} sessions that did this; it can be removed"
     _store(recs)
     out = [r for r in recs if project is None or r.get("project") == project]
     return sorted(out, key=lambda r: r.get("created") or "", reverse=True)

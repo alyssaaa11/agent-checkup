@@ -9,7 +9,7 @@
     {
       "name": "agent-checkup",
       "source": "./",
-      "description": "Every rule you give your AI agents gets a grade (local only)"
+      "description": "Every fix you give your AI agents gets a grade (local only)"
     }
   ]
 }

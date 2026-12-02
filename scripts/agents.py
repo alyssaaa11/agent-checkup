@@ -181,7 +181,7 @@ def new_mistakes(this_week: list, before: list) -> list:
 
 
 def top_fix(project: str, fails: list) -> dict | None:
-    """The repeated mistake without a rule yet that makes up the biggest share of this agent's failures."""
+    """The repeated mistake without a rule or check yet that makes up the biggest share of this agent's failures."""
     fix = _import("fix")
     agents_md = _import("agents_md")
     active = set()
@@ -190,6 +190,12 @@ def top_fix(project: str, fails: list) -> dict | None:
             active = {b["id"] for b in agents_md.list_blocks(project)}
         except Exception:
             active = set()
+    checks = _import("checks")
+    if checks is not None:
+        try:
+            active |= {c["fix_id"] for c in checks.for_project(project)}
+        except Exception:
+            pass
     for p in sorted(core.find_patterns(fails), key=lambda p: (-p["count"], -p["sessions"])):
         fid = fix.fix_id_for(project, p["signature"]) if fix is not None else None
         if fid in active:

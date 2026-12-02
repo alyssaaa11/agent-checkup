@@ -67,6 +67,8 @@ def prediction_view(r: dict) -> dict:
             "after_count": r.get("after_count"), "after_sessions": r.get("after_sessions"), "deadline": r.get("deadline"),
             "final": bool(r.get("final")), "note": r.get("note") or "", "kind": r.get("kind") or "fix", "dropped": bool(r.get("dropped")),
             "p": r.get("p"), "before_count": r.get("before_count"), "before_sessions": r.get("before_sessions"),
+            "stops": r.get("stops") or 0, "repeats": r.get("repeats") or 0, "wrong_stops": r.get("wrong_stops") or 0,
+            "retire": bool(r.get("retire")),
             "predicted_drop": _pct(before, exp), "measured_drop": _pct(before, after) if after is not None else None}
 
 
@@ -130,7 +132,7 @@ def render(r: dict) -> str:
     if r["predictions"]:
         L += ["", "Predictions:"]
         for p in r["predictions"]:
-            name = f"{p['id']} {p['title'] or ''}".strip()
+            name = ("CHECK " if p["kind"] == "check" else "") + f"{p['id']} {p['title'] or ''}".strip()
             if p["after_sessions"]:
                 nums = (f"{p['after_rate']} per 100 sessions that ran this ({p['after_count']} of "
                         f"{p['after_sessions']} had the mistake; before: {p['before_count']} of "
@@ -158,6 +160,16 @@ def render(r: dict) -> str:
             else:
                 L.append(f"  PENDING: {name}: {nums}; checking until {(p['deadline'] or '')[:10]}"
                          + (f" ({p['note']})" if p["note"] else ""))
+    caught = [p for p in r["predictions"] if p["kind"] == "check"]
+    if caught:
+        L += ["", "Checks (stop a known mistake once, with a hint; they use no context):"]
+        for p in caught:
+            line = f"  {p['id']}: stopped {p['stops']} time(s) since it started"
+            if p["repeats"]:
+                line += f"; sent again anyway {p['repeats']} time(s), and {p['wrong_stops']} of those then worked"
+            L.append(line)
+            if p["retire"]:
+                L.append(f"     It never fired. To remove it: /agent-checkup:fix remove {p['id']}")
     if r["receipts"]:
         L += ["", "Fix receipts:"] + [x for rc in r["receipts"] for x in (rc, "")][:-1]
     return "\n".join(L)
