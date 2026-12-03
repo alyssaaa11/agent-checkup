@@ -1,7 +1,7 @@
 {
   "name": "agent-checkup",
   "displayName": "Agent Checkup",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Every fix you give your AI agents gets a grade. Finds the mistakes your agents repeat and fixes each with a check that stops the bad call (no context used) or, when no check fits, a short rule. Predicts how much each fix should cut the mistake, then checks your real sessions and marks it worked or didn't. Fully local, no network calls.",
   "author": {
     "name": "hivey",

@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 FORBIDDEN = {"socket", "ssl", "urllib", "urllib2", "urllib3", "http", "requests", "httpx", "aiohttp", "ftplib",
              "smtplib", "telnetlib", "poplib", "imaplib", "xmlrpc", "websocket", "websockets"}
-NET_CMD = re.compile(r"^\s*(curl|wget|nc|ncat|netcat|ssh|scp|ftp|telnet)(\s|$)")
+NET_TOOLS = ["curl", "wget", "nc", "ncat", "netcat", "ssh", "scp", "ftp", "telnet"]
+NET_CMD = re.compile(r"^\s*(" + "|".join(NET_TOOLS) + r")(\s|$)")
 
 GUARD = '''\
 import os, socket
@@ -64,6 +65,22 @@ class StaticTests(unittest.TestCase):
                         self.assertNotIn(arg.value.split(".")[0], FORBIDDEN, f"{path.name}:{node.lineno}")
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     self.assertIsNone(NET_CMD.match(node.value), f"{path.name}:{node.lineno} runs {node.value!r}")
+
+
+class HookScriptTests(unittest.TestCase):
+    def test_hooks_point_at_plain_shell_scripts(self):
+        hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text())["hooks"]
+        for event, groups in hooks.items():
+            for g in groups:
+                for h in g["hooks"]:
+                    cmd = h["command"]
+                    self.assertRegex(cmd, r"^\$\{CLAUDE_PLUGIN_ROOT\}/hooks/[a-z]+\.sh$", event)
+                    path = ROOT / cmd.split("}/", 1)[1]
+                    self.assertTrue(os.access(path, os.X_OK), f"{path.name} is not executable")
+                    body = path.read_text()
+                    self.assertNotIn("$(", body)
+                    self.assertNotIn("`", body)
+                    self.assertEqual(set(re.findall(r"\$\{?([A-Za-z_]+)", body)), {"CLAUDE_PLUGIN_ROOT"})
 
 
 class RuntimeTests(unittest.TestCase):
