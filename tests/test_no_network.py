@@ -74,8 +74,8 @@ class HookScriptTests(unittest.TestCase):
             for g in groups:
                 for h in g["hooks"]:
                     cmd = h["command"]
-                    self.assertRegex(cmd, r"^\$\{CLAUDE_PLUGIN_ROOT\}/hooks/[a-z]+\.sh$", event)
-                    path = ROOT / cmd.split("}/", 1)[1]
+                    self.assertRegex(cmd, r"^\"\$\{CLAUDE_PLUGIN_ROOT\}/hooks/[a-z]+\.sh\"$", event)
+                    path = ROOT / cmd.split("}/", 1)[1].rstrip('"')
                     self.assertTrue(os.access(path, os.X_OK), f"{path.name} is not executable")
                     body = path.read_text()
                     self.assertNotIn("$(", body)
